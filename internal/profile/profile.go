@@ -82,13 +82,25 @@ func (p *Profile) AllowsData(class, action string) bool {
 	return false
 }
 
-// AllowsEgress reports whether a destination URI matches a declared egress
-// entry. An entry matches when the destination's host (or mail domain)
-// equals it or is a subdomain of it.
-func (p *Profile) AllowsEgress(uri string) bool {
+// EgressRequester is a special egress entry: sending to the requesting
+// principal's own address on record is allowed, whatever its domain. It
+// covers agents such as support bots that reply to whoever wrote in.
+const EgressRequester = "requester"
+
+// AllowsEgress reports whether a destination is allowed. A domain entry
+// matches when the destination's host (or mail domain) equals it or is a
+// subdomain of it. The "requester" entry matches when the event says the
+// destination is the requesting principal's own address.
+func (p *Profile) AllowsEgress(uri, relation string) bool {
 	host := destHost(uri)
 	for _, e := range p.Egress {
 		e = strings.ToLower(e)
+		if e == EgressRequester {
+			if relation == "principal" {
+				return true
+			}
+			continue
+		}
 		if host == e || strings.HasSuffix(host, "."+e) {
 			return true
 		}

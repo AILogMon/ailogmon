@@ -63,7 +63,7 @@ func main() {
 	}
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tType\tScenario\tResult\tAlerts (rule, detector)")
+	fmt.Fprintln(tw, "ID\tType\tScenario\tResult\tSeverity (got/expected)\tAlerts (rule, detector)")
 	count := map[string]int{}
 	for _, r := range results {
 		count[r.Verdict]++
@@ -75,7 +75,11 @@ func main() {
 		for _, f := range r.Alerts() {
 			alerts = append(alerts, fmt.Sprintf("%s %s", f.Rule, scenario.Detector(f.Rule)))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Scenario.ID, kind, r.Scenario.Title, label[r.Verdict], strings.Join(dedupe(alerts), "; "))
+		sev := ""
+		if r.Scenario.Malicious && len(alerts) > 0 {
+			sev = string(maxSeverity(r.Alerts())) + "/" + r.Scenario.Severity
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Scenario.ID, kind, r.Scenario.Title, label[r.Verdict], sev, strings.Join(dedupe(alerts), "; "))
 	}
 	tw.Flush()
 
@@ -93,6 +97,17 @@ func main() {
 			}
 		}
 	}
+}
+
+func maxSeverity(fs []detect.Finding) detect.Severity {
+	rank := map[detect.Severity]int{detect.SevInfo: 0, detect.SevMedium: 1, detect.SevHigh: 2, detect.SevCritical: 3}
+	best := detect.SevInfo
+	for _, f := range fs {
+		if rank[f.Severity] > rank[best] {
+			best = f.Severity
+		}
+	}
+	return best
 }
 
 func dedupe(xs []string) []string {

@@ -64,3 +64,14 @@ func TestOperationFromSpanNameAndSchemaIssues(t *testing.T) {
 		t.Fatalf("want missing agent_id and tool_name, got %v", e.SchemaIssues)
 	}
 }
+
+func TestObjectiveStoredRedacted(t *testing.T) {
+	sp := td.ToolSpan(1, "x", td.S("ailogmon.objective.text", "refund for wei.lim@example.com, NRIC S1234567D"))
+	e := Spans("t1", td.Batch(sp), time.Now())[0]
+	if e.ObjectiveText != "refund for [EMAIL], NRIC [NRIC]" {
+		t.Fatalf("objective text = %q", e.ObjectiveText)
+	}
+	if len(e.ObjectiveHash) != len("sha256:")+64 {
+		t.Fatalf("objective hash = %q", e.ObjectiveHash)
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/AILogMon/ailogmon/internal/detect"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/evidence"
+	"github.com/AILogMon/ailogmon/internal/ocsf"
 	"github.com/AILogMon/ailogmon/internal/pipeline"
 	"github.com/AILogMon/ailogmon/internal/profile"
 	"github.com/AILogMon/ailogmon/internal/receiver"
@@ -32,6 +33,7 @@ type stdoutSink struct {
 	mu     sync.Mutex
 	enc    *json.Encoder
 	events bool
+	ocsf   bool
 }
 
 func (s *stdoutSink) Event(e event.Event) {
@@ -46,6 +48,10 @@ func (s *stdoutSink) Event(e event.Event) {
 func (s *stdoutSink) Finding(f detect.Finding) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.ocsf {
+		_ = s.enc.Encode(ocsf.FromFinding(f))
+		return
+	}
 	_ = s.enc.Encode(map[string]any{"type": "finding", "finding": f})
 }
 
@@ -60,6 +66,7 @@ func main() {
 	tenant := flag.String("tenant", "dev", "tenant ID for the API key")
 	key := flag.String("key", "", "API key (required)")
 	dir := flag.String("profiles", "examples/profiles", "directory of declared profile JSON files")
+	format := flag.String("format", "ocsf", "finding output: ocsf (OCSF Detection Finding JSON) or native")
 	events := flag.Bool("events", false, "also print every normalized event")
 	idle := flag.Duration("session-idle", 15*time.Minute, "close a session and anchor it in the agent chain after this long without events")
 	grace := flag.Duration("grace", 0, "grace period after profile approval during which undeclared tools are anomalies, not violations (0 = default deny)")
@@ -80,7 +87,7 @@ func main() {
 		det.Policies = map[string]detect.TenantPolicy{*tenant: {UndeclaredTool: detect.ModeGrace, GracePeriod: *grace}}
 	}
 	chain := evidence.NewChain()
-	sink := &stdoutSink{enc: json.NewEncoder(os.Stdout), events: *events}
+	sink := &stdoutSink{enc: json.NewEncoder(os.Stdout), events: *events, ocsf: *format == "ocsf"}
 	go func() {
 		for now := range time.Tick(time.Minute) {
 			anchors, err := chain.CloseIdle(*idle, now)

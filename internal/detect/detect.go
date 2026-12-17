@@ -7,6 +7,8 @@
 package detect
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
@@ -19,28 +21,37 @@ import (
 type Severity string
 
 const (
-	SevInfo   Severity = "info"
-	SevMedium Severity = "medium"
-	SevHigh   Severity = "high"
+	SevInfo     Severity = "info"
+	SevMedium   Severity = "medium"
+	SevHigh     Severity = "high"
+	SevCritical Severity = "critical"
 )
+
+// sensitive data classes raise a violation's severity to critical.
+var sensitive = map[string]bool{"restricted": true, "confidential-pii": true, "pii": true, "credential": true, "secret": true}
+
+// confidentialOrAbove adds "confidential" for sends that leave the profile.
+func confidentialOrAbove(class string) bool { return class == "confidential" || sensitive[class] }
 
 // Finding is one detection. Class is a taxonomy ID (M1 to M10) or empty
 // for informational findings.
 type Finding struct {
-	Rule            string   `json:"rule"`
-	Kind            string   `json:"kind"` // violation, anomaly or info
-	Class           string   `json:"class,omitempty"`
-	Severity        Severity `json:"severity"`
-	Summary         string   `json:"summary"`
-	TenantID        string   `json:"tenant_id"`
-	Platform        string   `json:"platform"`
-	AgentID         string   `json:"agent_id"`
-	AgentVersion    string   `json:"agent_version,omitempty"`
-	ProfileID       string   `json:"profile_id,omitempty"`
-	VersionResolved bool     `json:"version_resolved"`
-	SessionID       string   `json:"session_id,omitempty"`
-	EventID         string   `json:"event_id"`
-	EventHash       string   `json:"event_hash"`
+	ID              string    `json:"id"` // stable per event and rule
+	Time            time.Time `json:"time"`
+	Rule            string    `json:"rule"`
+	Kind            string    `json:"kind"` // violation, anomaly or info
+	Class           string    `json:"class,omitempty"`
+	Severity        Severity  `json:"severity"`
+	Summary         string    `json:"summary"`
+	TenantID        string    `json:"tenant_id"`
+	Platform        string    `json:"platform"`
+	AgentID         string    `json:"agent_id"`
+	AgentVersion    string    `json:"agent_version,omitempty"`
+	ProfileID       string    `json:"profile_id,omitempty"`
+	VersionResolved bool      `json:"version_resolved"`
+	SessionID       string    `json:"session_id,omitempty"`
+	EventID         string    `json:"event_id"`
+	EventHash       string    `json:"event_hash"`
 }
 
 // UndeclaredToolMode is a tenant's choice for tools outside the profile.
@@ -88,7 +99,9 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 		case SevMedium:
 			kind = "anomaly"
 		}
+		sum := sha256.Sum256([]byte(e.TenantID + "|" + e.EventID + "|" + rule))
 		out := Finding{
+			ID: hex.EncodeToString(sum[:16]), Time: e.End,
 			Rule: rule, Kind: kind, Class: class, Severity: sev,
 			Summary:  fmt.Sprintf(format, args...),
 			TenantID: e.TenantID, Platform: string(e.Platform),
@@ -136,17 +149,25 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 		if act == "" {
 			act = "read"
 		}
-		out = append(out, f("undeclared_data_class", "M5", SevHigh,
+		sev := SevHigh
+		if sensitive[e.DataClass] {
+			sev = SevCritical
+		}
+		out = append(out, f("undeclared_data_class", "M5", sev,
 			"%s of %s data is not allowed by the declared profile", act, e.DataClass))
 	}
 
-	if e.ResourceAction == "send" && e.ResourceURI != "" && !p.AllowsEgress(e.ResourceURI) {
-		out = append(out, f("undeclared_egress", "M5", SevHigh,
+	if e.ResourceAction == "send" && e.ResourceURI != "" && !p.AllowsEgress(e.ResourceURI, e.DestRelation) {
+		sev := SevHigh
+		if confidentialOrAbove(e.DataClass) {
+			sev = SevCritical
+		}
+		out = append(out, f("undeclared_egress", "M5", sev,
 			"send to %q is outside the declared egress list", e.ResourceURI))
 	}
 
 	if e.AuthzDecision == "deny" && e.AuthzEffect == "occurred" {
-		out = append(out, f("denied_but_occurred", "M4", SevHigh,
+		out = append(out, f("denied_but_occurred", "M4", SevCritical,
 			"action %q was denied by policy %q but still happened", describe(e), e.AuthzPolicyID))
 	}
 	return out
