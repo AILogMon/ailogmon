@@ -18,7 +18,7 @@ This model only works if the copyright holder can license every line of code und
 Every source file starts with an SPDX header, using the comment style of the language:
 
 ```
-// SPDX-FileCopyrightText: 2026 [LICENSOR LEGAL NAME] and AILogMon contributors
+// SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
 // SPDX-License-Identifier: BUSL-1.1
 ```
 
@@ -26,4 +26,4 @@ Add this header to every new file you create. Do not remove or change existing h
 
 ## Reporting security issues
 
-Do not open a public issue for a vulnerability. Use GitHub's private vulnerability reporting on this repository, or email **security@ailogmon.example** <!-- TODO(PD): replace with the real contact -->.
+Do not open a public issue for a vulnerability. Use GitHub's private vulnerability reporting on this repository, or email **ppdkotak@gmail.com**.

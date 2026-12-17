@@ -8,7 +8,7 @@ This CLA does **not** take away your own rights in your contribution. You keep y
 
 ## 1. Definitions
 
-- **"Licensor"** means **[LICENSOR LEGAL NAME]**, the current copyright holder of AILogMon, and any successor or assignee under section 7, including **AILogMon Pte. Ltd.** (Singapore) once incorporated.
+- **"Licensor"** means **piyushppd**, the current copyright holder of AILogMon, and any successor or assignee under section 7, including **AILogMon Pte. Ltd.** (Singapore) once incorporated.
 - **"You"** means the individual or legal entity that submits a Contribution. If you submit on behalf of an employer or other entity, "You" includes that entity.
 - **"Contribution"** means any original work of authorship, including any changes or additions to existing work, that You intentionally submit to the Licensor for inclusion in AILogMon, by pull request, patch, issue, email or any other means.
 - **"Project"** means the AILogMon software and documentation maintained by the Licensor.
@@ -52,8 +52,8 @@ Add a comment on your pull request with this exact sentence:
 
 > I have read the AILogMon CLA Document and I hereby sign the CLA
 
-Or, if You contribute on behalf of an organisation, email a signed copy of this CLA to **licensing@ailogmon.example** <!-- TODO(PD): replace with the real contact -->.
+Or, if You contribute on behalf of an organisation, email a signed copy of this CLA to **ppdkotak@gmail.com**.
 
 ---
 
-*This CLA is based on the structure of the Apache Software Foundation Individual CLA, with an added relicensing clause (section 3) and a successor clause (section 7). It is a template and has not yet been reviewed by a lawyer. Have a Singapore IP lawyer review it before accepting outside contributions.*
+*This CLA is based on the structure of the Apache Software Foundation Individual CLA, with an added relicensing clause (section 3) and a successor clause (section 7).*

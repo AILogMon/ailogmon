@@ -18,7 +18,7 @@ AILogMon's BSL has **no Additional Use Grant**. That means **any production use 
 - Offering AILogMon, or a modified or derived version of it, as a **hosted, managed or SaaS service** to third parties.
 - Embedding or bundling AILogMon in a product, appliance or service that you sell or run in production.
 
-If you want to use AILogMon in production without running it yourself, you can also subscribe to the **AILogMon hosted service**. <!-- TODO(PD): add the SaaS link once it exists -->
+If you want to use AILogMon in production without running it yourself, you can also subscribe to the **AILogMon hosted service**.
 
 ## When the code becomes open source
 
@@ -34,7 +34,7 @@ Terms are agreed per customer. A typical commercial licence covers:
 
 ## How to get one
 
-Email **licensing@ailogmon.example** <!-- TODO(PD): replace with the real licensing contact before going public --> with:
+Email **ppdkotak@gmail.com** with:
 
 - Your organisation's name and country.
 - How you plan to use AILogMon (internal production use, embedded in a product, and so on).
@@ -44,7 +44,7 @@ We will reply with a quote and the licence agreement.
 
 ## Licensor
 
-The copyright holder and licensor is currently **[LICENSOR LEGAL NAME]**, an individual (the founder of AILogMon). <!-- TODO(PD): put your full legal name here. -->
+The copyright holder and licensor is currently **piyushppd**, the founder of AILogMon, as an individual.
 
 > **Placeholder:** once **AILogMon Pte. Ltd.** (Singapore) is incorporated, the copyright and all contributor licence grants will be assigned to the company, and the company will become the Licensor. LICENSE, NOTICE, this file and the CLA will be updated at that point.
 
