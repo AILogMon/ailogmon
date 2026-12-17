@@ -15,12 +15,31 @@ Contributions are accepted under the [CLA](CLA.md). See [CONTRIBUTING.md](CONTRI
 
 The first slice ingests OpenTelemetry traces from AWS Bedrock AgentCore (and any agent that emits OTel GenAI spans), chains every event into a per-session hash chain, and checks each action against the agent version's declared profile.
 
+### Try it in two minutes
+
+Needs Go 1.24 or later.
+
 ```sh
-go test ./...
-go run ./cmd/ailogmon-dev -key devkey -profiles examples/profiles
+go run ./cmd/ailogmon-demo        # replays the 36 evaluation scenarios and prints what was caught
+go run ./cmd/ailogmon-demo -v     # also prints every finding with its evidence hash
 ```
 
-Then point an agent's OTLP/HTTP trace exporter at `http://127.0.0.1:4318` with the header `Authorization: Bearer devkey` and `http/protobuf` as the protocol. Findings and session anchors print to stdout as JSON lines. Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
+To watch live traffic instead, start the receiver and send it a short agent session from the real OpenTelemetry Python SDK:
+
+```sh
+go run ./cmd/ailogmon-dev -key devkey -profiles examples/profiles
+# in a second terminal
+pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
+python examples/send_agent_trace.py
+```
+
+### Tests
+
+```sh
+go test ./...
+```
+
+To connect a real agent, point its's OTLP/HTTP trace exporter at `http://127.0.0.1:4318` with the header `Authorization: Bearer devkey` and `http/protobuf` as the protocol. Findings and session anchors print to stdout as JSON lines. Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
 
 | Package | Role |
 | --- | --- |
