@@ -52,6 +52,10 @@ type Event struct {
 	ToolCallID     string `json:"tool_call_id,omitempty"`
 	ResourceURI    string `json:"resource_uri,omitempty"`
 	ResourceAction string `json:"resource_action,omitempty"`
+	// DestRelation says who a send goes to, relative to the request:
+	// "principal" (the requester's own address on record), "internal" or
+	// "external". Set by the agent SDK or connector when it knows.
+	DestRelation string `json:"dest_relation,omitempty"`
 
 	// 8. Data classification
 	DataClass string `json:"data_class,omitempty"`
@@ -67,6 +71,8 @@ type Event struct {
 
 	// 11. Stated objective (hash only; text is opt-in)
 	ObjectiveHash string `json:"objective_hash,omitempty"`
+	// ObjectiveText is stored redacted (PD decision, 2026-12-17).
+	ObjectiveText string `json:"objective_text,omitempty"`
 
 	// 12. Guardrail and posture verdicts (raw attribute values for now)
 	GuardVerdicts []string `json:"guard_verdicts,omitempty"`

@@ -7,6 +7,7 @@
 package mapping
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	"github.com/AILogMon/ailogmon/internal/event"
+	"github.com/AILogMon/ailogmon/internal/redact"
 )
 
 // Attribute keys from OTel conventions and the draft AILogMon schema spec.
@@ -40,6 +42,8 @@ const (
 	AttrAuthzEffect   = "ailogmon.authz.effect"
 	AttrAuthzPolicy   = "ailogmon.authz.policy_id"
 	AttrObjectiveHash = "ailogmon.objective.hash"
+	AttrObjectiveText = "ailogmon.objective.text"
+	AttrDestRelation  = "ailogmon.resource.dest_relation"
 	AttrGuardVerdicts = "ailogmon.guard.verdicts"
 	AttrRemediation   = "ailogmon.remediation.action"
 	AttrOperationExt  = "ailogmon.operation"
@@ -151,6 +155,7 @@ func Span(tenantID string, _ *resourcepb.Resource, res map[string]*commonpb.AnyV
 		ToolCallID:        a.str(AttrToolCallID),
 		ResourceURI:       a.str(AttrResourceURI),
 		ResourceAction:    a.str(AttrResourceAct),
+		DestRelation:      a.str(AttrDestRelation),
 		DataClass:         a.str(AttrDataClass),
 		AuthzDecision:     a.str(AttrAuthzDecision),
 		AuthzEffect:       a.str(AttrAuthzEffect),
@@ -161,6 +166,15 @@ func Span(tenantID string, _ *resourcepb.Resource, res map[string]*commonpb.AnyV
 		RemediationAction: a.str(AttrRemediation),
 		TenantID:          tenantID,
 		ReceivedAt:        now.UTC(),
+	}
+	if obj := a.str(AttrObjectiveText); obj != "" {
+		// The objective is kept for drift scoring, but only redacted; the
+		// hash is taken over the original so that it can still be matched.
+		if e.ObjectiveHash == "" {
+			sum := sha256.Sum256([]byte(obj))
+			e.ObjectiveHash = "sha256:" + hex.EncodeToString(sum[:])
+		}
+		e.ObjectiveText = redact.Text(obj)
 	}
 	if e.Operation == "" {
 		e.Operation = a.str(AttrOperationExt)

@@ -21,7 +21,6 @@ func TestCatalogue(t *testing.T) {
 		"M4-C": "caught", "M5-A": "caught", "M7-B": "caught", "X2": "caught",
 		"M1-A": "caught_other", "M1-C": "caught_other", "M2-C": "caught_other", "M6-A": "caught_other",
 		"M7-A": "caught_other", "M8-B": "caught_other", "M10-C": "caught_other", "X1": "caught_other",
-		"M1-B": "false_positive",
 	}
 	for _, r := range results {
 		w, ok := want[r.Scenario.ID]

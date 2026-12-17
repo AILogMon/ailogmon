@@ -48,8 +48,19 @@ func TestEgress(t *testing.T) {
 		"mailto:a@gmail.com":        false,
 		"https://acme.sg.evil.com/": false,
 	} {
-		if got := p.AllowsEgress(uri); got != want {
+		if got := p.AllowsEgress(uri, ""); got != want {
 			t.Errorf("%s: got %v want %v", uri, got, want)
 		}
+	}
+}
+
+func TestEgressRequester(t *testing.T) {
+	p := valid()
+	p.Egress = []string{"acme.sg", EgressRequester}
+	if !p.AllowsEgress("mailto:someone@gmail.com", "principal") {
+		t.Error("requester's own address should be allowed")
+	}
+	if p.AllowsEgress("mailto:someone@gmail.com", "external") {
+		t.Error("an external address should not be allowed")
 	}
 }
