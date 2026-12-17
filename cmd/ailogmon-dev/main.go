@@ -49,12 +49,20 @@ func (s *stdoutSink) Finding(f detect.Finding) {
 	_ = s.enc.Encode(map[string]any{"type": "finding", "finding": f})
 }
 
+func (s *stdoutSink) Anchor(a evidence.Anchor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.enc.Encode(map[string]any{"type": "session_anchor", "anchor": a})
+}
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:4318", "listen address")
 	tenant := flag.String("tenant", "dev", "tenant ID for the API key")
 	key := flag.String("key", "", "API key (required)")
 	dir := flag.String("profiles", "examples/profiles", "directory of declared profile JSON files")
 	events := flag.Bool("events", false, "also print every normalized event")
+	idle := flag.Duration("session-idle", 15*time.Minute, "close a session and anchor it in the agent chain after this long without events")
+	grace := flag.Duration("grace", 0, "grace period after profile approval during which undeclared tools are anomalies, not violations (0 = default deny)")
 	flag.Parse()
 	if *key == "" {
 		log.Fatal("-key is required")
@@ -67,10 +75,27 @@ func main() {
 	}
 	log.Printf("loaded %d declared profiles from %s", n, *dir)
 
+	det := detect.New(store)
+	if *grace > 0 {
+		det.Policies = map[string]detect.TenantPolicy{*tenant: {UndeclaredTool: detect.ModeGrace, GracePeriod: *grace}}
+	}
+	chain := evidence.NewChain()
+	sink := &stdoutSink{enc: json.NewEncoder(os.Stdout), events: *events}
+	go func() {
+		for now := range time.Tick(time.Minute) {
+			anchors, err := chain.CloseIdle(*idle, now)
+			if err != nil {
+				log.Print(err)
+			}
+			for _, a := range anchors {
+				sink.Anchor(a)
+			}
+		}
+	}()
 	p := &pipeline.Pipeline{
-		Chain:    evidence.NewChain(),
-		Detector: detect.New(store),
-		Sink:     &stdoutSink{enc: json.NewEncoder(os.Stdout), events: *events},
+		Chain:    chain,
+		Detector: det,
+		Sink:     sink,
 	}
 	r := &receiver.Receiver{Keys: map[string]string{*key: *tenant}, Traces: p.Traces}
 	srv := &http.Server{Addr: *addr, Handler: r.Handler(), ReadHeaderTimeout: 10 * time.Second}

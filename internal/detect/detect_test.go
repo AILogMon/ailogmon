@@ -98,7 +98,7 @@ func TestUndeclaredAgent(t *testing.T) {
 func TestUnknownVersionFallsBack(t *testing.T) {
 	s := store(t)
 	newer := &profile.Profile{ProfileID: "p2", Agent: profile.Agent{ID: agent, Version: "1.5.0"},
-		Platform: "agentcore", ApprovedBy: "x", ApprovedAt: time.Now(),
+		Platform: "agentcore", ProposedBy: "owner", ApprovedBy: "security", ApprovedAt: time.Now(),
 		Tools: []profile.Tool{{Name: "claims_db_read"}, {Name: "email_send"}}}
 	if err := s.Add("dev", newer); err != nil {
 		t.Fatal(err)
@@ -109,5 +109,30 @@ func TestUnknownVersionFallsBack(t *testing.T) {
 	fs := d.Evaluate(&e)
 	if len(fs) != 1 || fs[0].Rule != "first_seen_tool" || fs[0].VersionResolved || fs[0].ProfileID != "p2" {
 		t.Fatalf("want fallback to latest profile, got %+v", fs)
+	}
+}
+
+func TestGracePeriod(t *testing.T) {
+	s := store(t)
+	m, _ := s.Lookup("dev", agent, "1.4.0")
+	approved := m.Profile.ApprovedAt
+	d := New(s)
+	d.Policies = map[string]TenantPolicy{"dev": {UndeclaredTool: ModeGrace, GracePeriod: 14 * 24 * time.Hour}}
+
+	e := tool("email_send")
+	e.End = approved.Add(24 * time.Hour)
+	fs := d.Evaluate(&e)
+	if len(fs) != 1 || fs[0].Kind != "anomaly" {
+		t.Fatalf("inside grace period: want one anomaly, got %+v", fs)
+	}
+	e.End = approved.Add(15 * 24 * time.Hour)
+	fs = d.Evaluate(&e)
+	if len(fs) != 1 || fs[0].Kind != "violation" {
+		t.Fatalf("after grace period: want one violation, got %+v", fs)
+	}
+	d.Policies = nil
+	e.End = approved.Add(time.Hour)
+	if fs = d.Evaluate(&e); fs[0].Kind != "violation" {
+		t.Fatalf("default deny: want violation, got %+v", fs)
 	}
 }

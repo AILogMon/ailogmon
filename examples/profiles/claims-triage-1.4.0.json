@@ -13,6 +13,7 @@
   "data_classes": {"read": ["internal", "confidential"], "write": ["internal"]},
   "egress": [],
   "sources": ["manual"],
-  "approved_by": "example.approver",
+  "proposed_by": "example.owner",
+  "approved_by": "example.security",
   "approved_at": "2026-12-11T09:00:00+08:00"
 }

@@ -51,6 +51,7 @@ type Profile struct {
 	Egress        []string    `json:"egress,omitempty"`
 	SubAgents     []string    `json:"sub_agents,omitempty"`
 	Sources       []string    `json:"sources"`
+	ProposedBy    string      `json:"proposed_by"`
 	ApprovedBy    string      `json:"approved_by"`
 	ApprovedAt    time.Time   `json:"approved_at"`
 	Signature     string      `json:"signature,omitempty"`
@@ -111,7 +112,8 @@ func destHost(uri string) string {
 	return u
 }
 
-// Validate checks the fields the schema spec marks as required.
+// Validate checks the fields the schema spec marks as required and the
+// maker-checker rule.
 // Signature verification is not implemented yet.
 func (p *Profile) Validate() error {
 	var missing []string
@@ -124,11 +126,19 @@ func (p *Profile) Validate() error {
 	if p.Platform == "" {
 		missing = append(missing, "platform")
 	}
+	if p.ProposedBy == "" {
+		missing = append(missing, "proposed_by")
+	}
 	if p.ApprovedBy == "" {
 		missing = append(missing, "approved_by")
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("profile %q: missing %s", p.ProfileID, strings.Join(missing, ", "))
+	}
+	// Maker-checker: the agent owner proposes, security approves, and the
+	// two must be different people.
+	if strings.EqualFold(p.ProposedBy, p.ApprovedBy) {
+		return fmt.Errorf("profile %q: proposed_by and approved_by must differ (maker-checker)", p.ProfileID)
 	}
 	return nil
 }
