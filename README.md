@@ -39,7 +39,7 @@ python examples/send_agent_trace.py
 go test ./...
 ```
 
-To connect a real agent, point its's OTLP/HTTP trace exporter at `http://127.0.0.1:4318` with the header `Authorization: Bearer devkey` and `http/protobuf` as the protocol. Findings and session anchors print to stdout as JSON lines. Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
+To connect a real agent, point its OTLP/HTTP trace exporter at `http://127.0.0.1:4318` with the header `Authorization: Bearer devkey` and `http/protobuf` as the protocol. Findings and session anchors print to stdout as JSON lines. Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
 
 | Package | Role |
 | --- | --- |
