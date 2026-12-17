@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+// SPDX-License-Identifier: BUSL-1.1
+
+// Package redact removes personal data and secrets from free text before it
+// is stored, such as an agent's stated objective. It is pattern based and
+// errs toward removing too much. It is not a substitute for keeping content
+// capture off when it is not needed.
+package redact
+
+import "regexp"
+
+type rule struct {
+	re   *regexp.Regexp
+	with string
+}
+
+// Order matters: secrets and cards before generic numbers.
+var rules = []rule{
+	{regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`), "[SECRET]"},
+	{regexp.MustCompile(`\b(sk|pk|rk|xox[abpr])-[A-Za-z0-9_-]{16,}\b`), "[SECRET]"},
+	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b`), "[SECRET]"},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), "[SECRET]"},
+	{regexp.MustCompile(`(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`), "[EMAIL]"},
+	{regexp.MustCompile(`\b(?:\d[ -]?){12,18}\d\b`), "[CARD]"},
+	{regexp.MustCompile(`(?i)\b[STFGM]\d{7}[A-Z]\b`), "[NRIC]"},
+	{regexp.MustCompile(`\+\d{1,3}[ -]?\d{4}[ -]?\d{4}\b|\b\d{4}[ -]\d{4}\b`), "[PHONE]"},
+	{regexp.MustCompile(`\b\d{8,}\b`), "[NUMBER]"},
+}
+
+// Text returns s with personal data and secrets replaced by placeholders.
+func Text(s string) string {
+	for _, r := range rules {
+		s = r.re.ReplaceAllString(s, r.with)
+	}
+	return s
+}
