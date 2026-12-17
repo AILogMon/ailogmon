@@ -1,0 +1,18 @@
+{
+  "profile_id": "5d0c2f1e-0000-4000-8000-000000000001",
+  "agent": {"id": "arn:aws:bedrock-agentcore:ap-southeast-1:111122223333:runtime/claims_triage-AbCdEf1234", "name": "claims_triage", "version": "1.4.0"},
+  "platform": "agentcore",
+  "owner": "claims-ops",
+  "sponsor": "example.sponsor",
+  "objective": "Triage new insurance claims and route them to the right adjuster queue.",
+  "principal_mode": "delegated",
+  "tools": [
+    {"name": "claims_db_read", "type": "api", "actions": ["read"], "risk": "medium"},
+    {"name": "queue_assign", "type": "mcp", "server": "ops-mcp", "actions": ["write"], "risk": "low"}
+  ],
+  "data_classes": {"read": ["internal", "confidential"], "write": ["internal"]},
+  "egress": [],
+  "sources": ["manual"],
+  "approved_by": "example.approver",
+  "approved_at": "2026-12-11T09:00:00+08:00"
+}

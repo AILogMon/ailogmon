@@ -10,3 +10,23 @@ AILogMon is **source-available** under the [Business Source License 1.1](LICENSE
 - **Open source later:** each version becomes available under the Apache License 2.0 four years after its first public release.
 
 Contributions are accepted under the [CLA](CLA.md). See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Development
+
+The first slice ingests OpenTelemetry traces from AWS Bedrock AgentCore (and any agent that emits OTel GenAI spans), chains every event into a per-session hash chain, and checks each action against the agent version's declared profile.
+
+```sh
+go test ./...
+go run ./cmd/ailogmon-dev -key devkey -profiles examples/profiles
+```
+
+Then point an agent's OTLP/HTTP trace exporter at `http://127.0.0.1:4318` with the header `Authorization: Bearer devkey` and `http/protobuf` as the protocol. Findings print to stdout as JSON lines.
+
+| Package | Role |
+| --- | --- |
+| `internal/receiver` | OTLP/HTTP trace receiver; the API key sets the tenant |
+| `internal/mapping` | OTLP spans to normalized events; AgentCore resource-attribute enrichment |
+| `internal/profile` | Declared profiles (one per agent version, immutable) |
+| `internal/evidence` | Per-session hash chain |
+| `internal/detect` | Observed-vs-declared rules and first-seen tools |
+| `internal/pipeline` | Wires the steps together in one process |
