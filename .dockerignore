@@ -1,0 +1,7 @@
+.git
+.github
+*.patch
+*.jsonl
+baseline.json
+cloudwatch-checkpoint.json
+deploy/compose/.env

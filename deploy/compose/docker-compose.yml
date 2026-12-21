@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+# SPDX-License-Identifier: BUSL-1.1
+#
+# AILogMon behind an OpenTelemetry Collector, for evaluation.
+#
+#   cd deploy/compose
+#   cp .env.example .env     # then set AILOGMON_API_KEY
+#   docker compose up -d
+#
+# Agents send OTLP to the Collector on 4317 (gRPC) or 4318 (HTTP).
+# Findings go to `docker compose logs ailogmon` as JSON lines.
+
+services:
+  ailogmon:
+    image: ${AILOGMON_IMAGE:-ghcr.io/ailogmon/ailogmon:latest}
+    build:
+      context: ../..
+    restart: unless-stopped
+    environment:
+      AILOGMON_API_KEY: ${AILOGMON_API_KEY:?set AILOGMON_API_KEY in .env}
+    command:
+      - serve
+      - -http=0.0.0.0:4318
+      - -grpc=0.0.0.0:4317
+      - -tenant=${AILOGMON_TENANT:-default}
+      - -profiles=/etc/ailogmon/profiles
+      - -baseline-file=/var/lib/ailogmon/baseline.json
+    volumes:
+      - ${AILOGMON_PROFILES:-../../examples/profiles}:/etc/ailogmon/profiles:ro
+      - ailogmon-data:/var/lib/ailogmon
+    # Not published: only the Collector talks to AILogMon.
+    expose: ["4317", "4318"]
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.142.0
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      AILOGMON_API_KEY: ${AILOGMON_API_KEY:?set AILOGMON_API_KEY in .env}
+    volumes:
+      - ./collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    depends_on: [ailogmon]
+
+volumes:
+  ailogmon-data:

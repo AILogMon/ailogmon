@@ -28,6 +28,8 @@ func main() {
 		err = serve(os.Args[2:])
 	case "import":
 		err = importFiles(os.Args[2:])
+	case "health":
+		err = health(os.Args[2:])
 	case "baseline":
 		err = baselineCmd(os.Args[2:])
 	case "version", "-version", "--version":
@@ -52,6 +54,7 @@ commands:
   serve    receive agent traces over OTLP/gRPC and OTLP/HTTP and report findings
   import   analyse OTLP trace files (JSON or protobuf), or forward them to a server
   baseline list learned baselines, or approve pending behaviour
+  health   check that a running server answers (for container health checks)
   version  print the version
 `)
 }

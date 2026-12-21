@@ -17,6 +17,8 @@ import (
 	"time"
 
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	"github.com/AILogMon/ailogmon/internal/receiver"
 )
@@ -28,6 +30,8 @@ func serve(args []string) error {
 	httpAddr := fs.String("http", "127.0.0.1:4318", "OTLP/HTTP listen address; empty to disable")
 	grpcAddr := fs.String("grpc", "127.0.0.1:4317", "OTLP/gRPC listen address; empty to disable")
 	keyEnv := fs.String("key-env", "AILOGMON_API_KEY", "environment variable holding the API key that senders must present")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate file (PEM) for both listeners; needs -tls-key")
+	tlsKey := fs.String("tls-key", "", "TLS private key file (PEM)")
 	idle := fs.Duration("session-idle", 15*time.Minute, "close a session and anchor it in the agent chain after this long without events")
 	var cw cloudWatchFlags
 	cw.register(fs)
@@ -37,6 +41,9 @@ func serve(args []string) error {
 	key := os.Getenv(*keyEnv)
 	if listening && key == "" {
 		return fmt.Errorf("set %s to the API key senders must present", *keyEnv)
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		return fmt.Errorf("-tls-cert and -tls-key go together")
 	}
 	if !listening && cw.logGroup == "" {
 		return fmt.Errorf("nothing to do: no listen address and no -cloudwatch-log-group")
@@ -72,20 +79,35 @@ func serve(args []string) error {
 	if *httpAddr != "" {
 		hs = &http.Server{Addr: *httpAddr, Handler: r.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
-			log.Printf("OTLP/HTTP listening on %s", *httpAddr)
-			if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			var err error
+			if *tlsCert != "" {
+				log.Printf("OTLP/HTTP listening on %s (TLS)", *httpAddr)
+				err = hs.ListenAndServeTLS(*tlsCert, *tlsKey)
+			} else {
+				log.Printf("OTLP/HTTP listening on %s", *httpAddr)
+				err = hs.ListenAndServe()
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errc <- err
 			}
 		}()
 	}
-	gs := r.GRPCServer()
+	var gopts []grpc.ServerOption
+	if *tlsCert != "" {
+		creds, err := credentials.NewServerTLSFromFile(*tlsCert, *tlsKey)
+		if err != nil {
+			return err
+		}
+		gopts = append(gopts, grpc.Creds(creds))
+	}
+	gs := r.GRPCServer(gopts...)
 	if *grpcAddr != "" {
 		lis, err := net.Listen("tcp", *grpcAddr)
 		if err != nil {
 			return err
 		}
 		go func() {
-			log.Printf("OTLP/gRPC listening on %s", *grpcAddr)
+			log.Printf("OTLP/gRPC listening on %s (TLS %v)", *grpcAddr, *tlsCert != "")
 			if err := gs.Serve(lis); err != nil {
 				errc <- err
 			}
