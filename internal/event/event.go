@@ -57,6 +57,11 @@ type Event struct {
 	// "external". Set by the agent SDK or connector when it knows.
 	DestRelation string `json:"dest_relation,omitempty"`
 
+	// Args holds categorical facts about the tool call's arguments, set by
+	// the agent SDK as ailogmon.args.<name> (for example args.scope=anyone or
+	// args.class=delete_without_where). Never raw argument values.
+	Args map[string]string `json:"args,omitempty"`
+
 	// 8. Data classification
 	DataClass string `json:"data_class,omitempty"`
 

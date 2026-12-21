@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/AILogMon/ailogmon/internal/baseline"
 	"github.com/AILogMon/ailogmon/internal/detect"
 	"github.com/AILogMon/ailogmon/internal/evidence"
 	"github.com/AILogMon/ailogmon/internal/ocsf"
@@ -27,6 +28,13 @@ type engineFlags struct {
 	events   bool
 	noInfo   bool
 	grace    time.Duration
+
+	noBaseline   bool
+	baselineFile string
+	minLearn     time.Duration
+	minSessions  int
+	maxLearn     time.Duration
+	autoAbsorb   bool
 }
 
 func (e *engineFlags) register(fs *flag.FlagSet) {
@@ -37,13 +45,22 @@ func (e *engineFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&e.events, "events", false, "also write every normalized event")
 	fs.BoolVar(&e.noInfo, "no-info", false, "skip info-level findings such as first-seen notes")
 	fs.DurationVar(&e.grace, "grace", 0, "grace period after profile approval in which undeclared tools are anomalies, not violations (0 = default deny)")
+	fs.BoolVar(&e.noBaseline, "no-baseline", false, "turn off the learned baseline")
+	fs.StringVar(&e.baselineFile, "baseline-file", "", "file that keeps learned baselines between runs; empty keeps them in memory")
+	fs.DurationVar(&e.minLearn, "baseline-min-learn", baseline.DefaultMinLearn, "shortest learning period per agent")
+	fs.IntVar(&e.minSessions, "baseline-min-sessions", baseline.DefaultMinSessions, "sessions an agent must have before learning ends")
+	fs.DurationVar(&e.maxLearn, "baseline-max-learn", baseline.DefaultMaxLearn, "learning ends after this long even with few sessions")
+	fs.BoolVar(&e.autoAbsorb, "baseline-auto-absorb", false, "add new in-profile behaviour to the baseline after one anomaly, instead of waiting for approval")
 }
 
 type engine struct {
 	pipeline *pipeline.Pipeline
+	baseline *baseline.Learner // nil with -no-baseline
 	chain    *evidence.Chain
 	out      *output.Writer
 	closer   io.Closer
+
+	baselineFile string
 }
 
 func (e *engineFlags) build() (*engine, error) {
@@ -75,8 +92,28 @@ func (e *engineFlags) build() (*engine, error) {
 		det.Policies = map[string]detect.TenantPolicy{e.tenant: {UndeclaredTool: detect.ModeGrace, GracePeriod: e.grace}}
 	}
 	chain := evidence.NewChain()
-	return &engine{
+	eng := &engine{
 		pipeline: &pipeline.Pipeline{Chain: chain, Detector: det, Sink: o},
-		chain:    chain, out: o, closer: closer,
-	}, nil
+		chain:    chain, out: o, closer: closer, baselineFile: e.baselineFile,
+	}
+	if !e.noBaseline {
+		bl := baseline.New(store)
+		bl.MinLearn, bl.MinSessions, bl.MaxLearn, bl.AutoAbsorb = e.minLearn, e.minSessions, e.maxLearn, e.autoAbsorb
+		if e.baselineFile != "" {
+			if err := bl.Load(e.baselineFile); err != nil {
+				return nil, err
+			}
+		}
+		eng.baseline = bl
+		eng.pipeline.Baseline = bl
+	}
+	return eng, nil
+}
+
+// saveBaseline writes the learned baselines if a file was given.
+func (e *engine) saveBaseline() error {
+	if e.baseline == nil || e.baselineFile == "" {
+		return nil
+	}
+	return e.baseline.Save(e.baselineFile)
 }

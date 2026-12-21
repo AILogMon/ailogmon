@@ -86,6 +86,13 @@ message). Lines holding logs or metrics are skipped.
 			for _, a := range anchors {
 				eng.out.Anchor(a)
 			}
+			if eng.baseline != nil {
+				// Files may hold any period: close every session.
+				eng.baseline.CloseIdle(0, time.Now().AddDate(100, 0, 0))
+			}
+			if serr := eng.saveBaseline(); serr != nil && err == nil {
+				err = serr
+			}
 			return err
 		}
 	}
