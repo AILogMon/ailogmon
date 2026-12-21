@@ -7,7 +7,9 @@
 //   - OTLP/JSON, one request or TracesData per line (OTel Collector file
 //     exporter, format: json) or one document per file;
 //   - OTLP protobuf, 4-byte big-endian length-prefixed messages (Collector
-//     file exporter, format: proto) or one message per file.
+//     file exporter, format: proto) or one message per file;
+//   - AWS CloudWatch aws/spans records (one span per line), or AWS CLI
+//     log-event output that holds them.
 //
 // OTLP/JSON writes trace and span IDs as hex, which protojson does not
 // accept for bytes fields, so IDs are converted before decoding.
@@ -127,9 +129,33 @@ func readJSON(all []byte, fn func(*coltracepb.ExportTraceServiceRequest) error) 
 	if !perLine {
 		lines = [][]byte{all}
 	}
+	var aws []*AWSSpan
 	for i, l := range lines {
 		l = bytes.TrimSpace(l)
 		if len(l) == 0 {
+			continue
+		}
+		// CloudWatch aws/spans records, one per line, or the output of
+		// "aws logs filter-log-events" / "get-log-events" holding them.
+		if IsAWSSpan(l) {
+			s, err := DecodeAWSSpan(l)
+			if err != nil {
+				return fmt.Errorf("record %d: %w", i+1, err)
+			}
+			aws = append(aws, s)
+			continue
+		}
+		if msgs, ok := logEventMessages(l); ok {
+			for j, m := range msgs {
+				if !IsAWSSpan([]byte(m)) {
+					continue
+				}
+				s, err := DecodeAWSSpan([]byte(m))
+				if err != nil {
+					return fmt.Errorf("record %d, event %d: %w", i+1, j+1, err)
+				}
+				aws = append(aws, s)
+			}
 			continue
 		}
 		req, err := DecodeJSON(l)
@@ -143,7 +169,30 @@ func readJSON(all []byte, fn func(*coltracepb.ExportTraceServiceRequest) error) 
 			return err
 		}
 	}
+	if len(aws) > 0 {
+		return fn(&coltracepb.ExportTraceServiceRequest{ResourceSpans: GroupAWSSpans(aws)})
+	}
 	return nil
+}
+
+// logEventMessages returns the messages of a CloudWatch Logs API response
+// ({"events": [{"message": "..."}]}), as the AWS CLI prints it.
+func logEventMessages(b []byte) ([]string, bool) {
+	var r struct {
+		Events []struct {
+			Message *string `json:"message"`
+		} `json:"events"`
+	}
+	if json.Unmarshal(b, &r) != nil || len(r.Events) == 0 || r.Events[0].Message == nil {
+		return nil, false
+	}
+	out := make([]string, 0, len(r.Events))
+	for _, e := range r.Events {
+		if e.Message != nil {
+			out = append(out, *e.Message)
+		}
+	}
+	return out, true
 }
 
 func readProto(all []byte, fn func(*coltracepb.ExportTraceServiceRequest) error) error {
