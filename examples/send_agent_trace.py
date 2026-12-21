@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
 # SPDX-License-Identifier: BUSL-1.1
-"""Send a short agent session to a running ailogmon-dev, using the real
+"""Send a short agent session to a running `ailogmon serve`, using the real
 OpenTelemetry Python SDK and OTLP/HTTP exporter, shaped like an AgentCore
 agent: two allowed tool calls, then an email to an outside address.
 

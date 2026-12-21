@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 // Package receiver is the OTLP/HTTP trace receiver (ADR-001). It accepts
-// binary protobuf on POST /v1/traces. The tenant comes from the API key,
-// never from the payload.
+// binary protobuf and OTLP/JSON on POST /v1/traces, and OTLP/gRPC through
+// GRPCServer. The tenant comes from the API key, never from the payload.
 package receiver
 
 import (
@@ -16,6 +16,8 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/AILogMon/ailogmon/internal/otlpfile"
 )
 
 const maxBody = 8 << 20 // 8 MiB per export request
@@ -37,11 +39,12 @@ func (r *Receiver) Handler() http.Handler {
 }
 
 func (r *Receiver) tenant(req *http.Request) (string, bool) {
-	key := req.Header.Get("X-AILogMon-Key")
-	if key == "" {
-		if auth := req.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-			key = strings.TrimPrefix(auth, "Bearer ")
-		}
+	return r.tenantForKey(req.Header.Get("X-AILogMon-Key"), req.Header.Get("Authorization"))
+}
+
+func (r *Receiver) tenantForKey(key, auth string) (string, bool) {
+	if key == "" && strings.HasPrefix(auth, "Bearer ") {
+		key = strings.TrimPrefix(auth, "Bearer ")
 	}
 	if key == "" {
 		return "", false
@@ -60,10 +63,10 @@ func (r *Receiver) traces(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if ct := req.Header.Get("Content-Type"); ct != "application/x-protobuf" {
-		// OTLP/JSON needs hex trace IDs that protojson does not decode;
-		// it is not supported yet.
-		http.Error(w, "only application/x-protobuf is supported", http.StatusUnsupportedMediaType)
+	ct, _, _ := strings.Cut(req.Header.Get("Content-Type"), ";")
+	ct = strings.TrimSpace(ct)
+	if ct != "application/x-protobuf" && ct != "application/json" {
+		http.Error(w, "use application/x-protobuf or application/json", http.StatusUnsupportedMediaType)
 		return
 	}
 	var body io.Reader = http.MaxBytesReader(w, req.Body, maxBody)
@@ -81,13 +84,25 @@ func (r *Receiver) traces(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "body too large or unreadable", http.StatusRequestEntityTooLarge)
 		return
 	}
-	var msg coltracepb.ExportTraceServiceRequest
-	if err := proto.Unmarshal(raw, &msg); err != nil {
+	msg := &coltracepb.ExportTraceServiceRequest{}
+	if ct == "application/json" {
+		m, err := otlpfile.DecodeJSON(raw)
+		if err != nil {
+			http.Error(w, "bad OTLP JSON", http.StatusBadRequest)
+			return
+		}
+		msg = m
+	} else if err := proto.Unmarshal(raw, msg); err != nil {
 		http.Error(w, "bad protobuf", http.StatusBadRequest)
 		return
 	}
 	if err := r.Traces(tenant, msg.GetResourceSpans()); err != nil {
 		http.Error(w, "processing failed", http.StatusServiceUnavailable)
+		return
+	}
+	if ct == "application/json" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
 		return
 	}
 	out, _ := proto.Marshal(&coltracepb.ExportTraceServiceResponse{})

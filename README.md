@@ -13,7 +13,7 @@ Contributions are accepted under the [CLA](CLA.md). See [CONTRIBUTING.md](CONTRI
 
 ## Development
 
-The first slice ingests OpenTelemetry traces from AWS Bedrock AgentCore (and any agent that emits OTel GenAI spans), chains every event into a per-session hash chain, and checks each action against the agent version's declared profile.
+AILogMon ingests OpenTelemetry traces from any OTLP source: agents and SDKs over gRPC or HTTP (protobuf or JSON), an OpenTelemetry Collector, or trace files. AWS Bedrock AgentCore spans get extra enrichment. It chains every event into a per-session hash chain, and checks each action against the agent version's declared profile.
 
 ### Try it in two minutes
 
@@ -24,10 +24,10 @@ go run ./cmd/ailogmon-demo        # replays the 36 evaluation scenarios and prin
 go run ./cmd/ailogmon-demo -v     # also prints every finding with its evidence hash
 ```
 
-To watch live traffic instead, start the receiver and send it a short agent session from the real OpenTelemetry Python SDK:
+To watch live traffic instead, start the server and send it a short agent session from the real OpenTelemetry Python SDK:
 
 ```sh
-go run ./cmd/ailogmon-dev -key devkey -profiles examples/profiles
+AILOGMON_API_KEY=devkey go run ./cmd/ailogmon serve -profiles examples/profiles -tenant dev
 # in a second terminal
 pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
 python examples/send_agent_trace.py
@@ -39,13 +39,18 @@ python examples/send_agent_trace.py
 go test ./...
 ```
 
-To connect a real agent, point its OTLP/HTTP trace exporter at `http://127.0.0.1:4318` with the header `Authorization: Bearer devkey` and `http/protobuf` as the protocol. Findings and session anchors print to stdout as JSON lines. Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
+To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC) or `http://127.0.0.1:4318` (HTTP) with the header `Authorization: Bearer devkey`. To analyse saved trace files instead, run `go run ./cmd/ailogmon import -profiles examples/profiles FILE...`. Findings (OCSF Detection Finding by default, `-format native` for AILogMon's own form) and session anchors print to stdout as JSON lines. See [docs/ingest.md](docs/ingest.md) for every source, including an OpenTelemetry Collector config. Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
 
 | Package | Role |
 | --- | --- |
-| `internal/receiver` | OTLP/HTTP trace receiver; the API key sets the tenant |
+| `cmd/ailogmon` | The `serve` and `import` commands |
+| `internal/receiver` | OTLP/gRPC and OTLP/HTTP (protobuf and JSON) trace receiver; the API key sets the tenant |
+| `internal/otlpfile` | Reads OTLP JSON and protobuf trace files |
 | `internal/mapping` | OTLP spans to normalized events; AgentCore resource-attribute enrichment |
 | `internal/profile` | Declared profiles (one per agent version, immutable) |
 | `internal/evidence` | Per-session hash chain; each closed session is anchored in a per-agent chain |
 | `internal/detect` | Observed-vs-declared rules and first-seen tools |
 | `internal/pipeline` | Wires the steps together in one process |
+| `internal/ocsf` | Findings as OCSF Detection Finding records |
+| `internal/redact` | Removes secrets and personal data from stored text |
+| `internal/output` | Writes events, findings and anchors as JSON lines |
