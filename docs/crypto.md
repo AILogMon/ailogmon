@@ -6,10 +6,10 @@ All cryptographic choices live in one package, [`internal/cryptosuite`](../inter
 
 | Use | Where | Algorithm today | Configurable |
 | --- | --- | --- | --- |
-| Evidence chain: event and anchor hashes | `internal/evidence` | SHA-256 | `-digest` |
+| Evidence chain: event and anchor hashes, over events as stored, so with redacted arguments and URIs | `internal/evidence` | SHA-256 | `-digest` |
 | Objective text hash | `internal/mapping` | SHA-256 | `-digest` |
 | Finding and grouping identifiers (not evidence) | `internal/detect`, `internal/baseline`, `internal/otlpfile` | first 128 bits of the configured digest | `-digest` |
-| Fingerprints of redacted arguments in the baseline | `internal/baseline` | HMAC-SHA-256 with a random 256-bit key, cut to 48 bits; key in `<baseline-file>.key` | no: stored fingerprints must keep matching, so `-digest` does not change them |
+| Fingerprints of redacted arguments and destinations in the baseline | `internal/baseline` | HMAC-SHA-256 with a random 256-bit key, cut to 48 bits; key in `<baseline-file>.key` | no: stored fingerprints must keep matching, so `-digest` does not change them |
 | API key comparison | `internal/receiver` | constant-time compare | n/a |
 | TLS for OTLP/HTTP and OTLP/gRPC | `cmd/ailogmon serve` | TLS 1.2+; TLS 1.2 limited to ECDHE with AES-GCM or ChaCha20-Poly1305 | `-tls-min-version 1.2\|1.3`, `-tls-cert`, `-tls-key` |
 | Signing of anchors and profiles | not built yet | interface only (`Signer`, `Verifier`) | later |

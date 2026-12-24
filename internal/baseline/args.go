@@ -4,11 +4,11 @@
 package baseline
 
 // SECURITY CONTEXT
-// Entry Points  : argument values from agents; argument keys of older files
+// Entry Points  : argument values and destinations from agents; keys of older files
 // Trust Boundary: raw values must not leave this package
 // Data Sinks    : feature keys, which reach findings and the baseline file
 // Auth Required : No
-// Sensitive Data: Yes - raw argument values, in memory only; stored redacted
+// Sensitive Data: Yes - raw arguments and destinations, in memory only; stored redacted
 // Known Risks   : redaction is pattern based (see internal/redact)
 // Created       : 2026-12-24
 
@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/event"
@@ -29,6 +30,8 @@ import (
 // own fingerprint, an agent could copy one from a finding and pass a new value
 // off as a known one. A stored key that ends like a fingerprint was therefore
 // always given it here, never by an agent.
+// Destination keys work in the same way: "mailto:[USER]" has a fingerprint of
+// the raw destination, and "mailto:acme.sg", which holds nothing to redact, none.
 // A value that the length limit cuts inside a character has one too, because
 // JSON cannot hold the bytes that are left of that character.
 // The "h" keeps an all-digit fingerprint from looking like a number to redact.
@@ -47,14 +50,21 @@ var printSuffix = regexp.MustCompile(printMark + `([0-9a-f]{12})$`)
 // same text, so values are never compared by it.
 func jsonText(s string) string { return string([]rune(s)) }
 
-// fingerprint identifies a raw argument key, "<tool> <name>=<value>", of one
-// agent. Tenant and agent are included so that equal values cannot be linked
-// between them. Each field follows its length, so no two field lists give the
-// same input. The raw key is one field because a version 1 file holds it whole.
+// fingerprint identifies a raw key of one agent: "<tool> <name>=<value>" of an
+// argument, or a destination. Tenant and agent are included so that equal
+// values cannot be linked between them. Each field follows its length, so no
+// two field lists give the same input. The raw key is one field because a version 1 file holds it whole.
 // Its bytes are used as they arrived, not as jsonText returns them.
-func fingerprint(key *cryptosuite.FingerprintKey, tenant, agent, rawKey string) string {
+// [SECURE]: a destination has its kind as a fourth field, so it never shares a
+// fingerprint with an argument of the same text. An argument has only three, so
+// that the fingerprints in version 2 files still match.
+func fingerprint(key *cryptosuite.FingerprintKey, tenant, agent, kind, rawKey string) string {
+	fields := []string{tenant, agent, rawKey}
+	if kind != KindArg {
+		fields = append(fields, kind)
+	}
 	var b []byte
-	for _, s := range []string{tenant, agent, rawKey} {
+	for _, s := range fields {
 		b = binary.AppendUvarint(b, uint64(len(s)))
 		b = append(b, s...)
 	}
@@ -62,17 +72,23 @@ func fingerprint(key *cryptosuite.FingerprintKey, tenant, agent, rawKey string) 
 }
 
 // argFeature describes one argument of a tool call.
-func (l *Learner) argFeature(e *event.Event, name string) feature {
+func argFeature(key *cryptosuite.FingerprintKey, e *event.Event, name string) feature {
 	prefix := e.ToolName + " " + name + "="
 	raw, redacted := e.RawArgs[name]
 	if !redacted {
 		raw = e.Args[name]
 	}
-	rawKey := prefix + raw
-	f := feature{kind: KindArg, key: prefix + jsonText(e.Args[name]), print: fingerprint(l.key, e.TenantID, e.AgentID, rawKey)}
-	// [SECURE]: raw is already cut, so this also sees a value that ends like a
-	// fingerprint only because of the cut.
-	if jsonText(rawKey) == rawKey && !printSuffix.MatchString(rawKey) {
+	return redactedFeature(key, e, KindArg, prefix+e.Args[name], prefix+raw, redacted)
+}
+
+// redactedFeature describes a behaviour whose raw key may hold what must not
+// be stored. shown is its redacted form, and redacted whether that differs.
+func redactedFeature(key *cryptosuite.FingerprintKey, e *event.Event, kind, shown, rawKey string, redacted bool) feature {
+	f := feature{kind: kind, key: jsonText(shown), print: fingerprint(key, e.TenantID, e.AgentID, kind, rawKey)}
+	// [SECURE]: an argument is already cut here, so this also sees a value that
+	// ends like a fingerprint only because of the cut. A destination over
+	// the limit of redact.URI is never stored as it is.
+	if (kind != KindEgress || len(rawKey) <= redact.MaxURI) && utf8.ValidString(rawKey) && !printSuffix.MatchString(rawKey) {
 		f.plain = rawKey
 	}
 	if redacted || f.plain == "" {
@@ -130,13 +146,13 @@ func (a *Agent) rename(from, to string) {
 	}
 }
 
-// indexPrints rebuilds prints from the stored keys, after convertArgs. It can
+// indexPrints rebuilds prints from the stored keys, after convertKeys. It can
 // trust the suffix: a value that ends like a fingerprint is stored with its own
 // fingerprint after it.
 func (a *Agent) indexPrints() {
 	a.prints = map[string]string{}
 	add := func(k string) {
-		if kind, key := SplitKey(k); kind == KindArg {
+		if kind, key := SplitKey(k); kind == KindArg || kind == KindEgress {
 			if m := printSuffix.FindStringSubmatch(key); m != nil {
 				a.prints[m[1]] = k
 			}
@@ -150,11 +166,21 @@ func (a *Agent) indexPrints() {
 	}
 }
 
-// convertArgs replaces the raw argument keys of a version 1 file.
-func (l *Learner) convertArgs(a *Agent) {
+// convertKeys replaces the raw keys of a file of an older version: arguments
+// in version 1, destinations in versions 1 and 2.
+func (l *Learner) convertKeys(a *Agent, version int) {
+	convert := func(k string) string {
+		switch kind, raw := SplitKey(k); {
+		case kind == KindArg && version == 1:
+			return l.convertArg(a, k)
+		case kind == KindEgress:
+			return l.convertDestination(a, raw)
+		}
+		return k
+	}
 	features := make(map[string]int, len(a.Features))
 	for k, n := range a.Features {
-		features[l.convertArg(a, k)] += n
+		features[convert(k)] += n
 	}
 	a.Features = features
 	if a.Pending == nil {
@@ -162,7 +188,7 @@ func (l *Learner) convertArgs(a *Agent) {
 	}
 	pending := make(map[string]time.Time, len(a.Pending))
 	for k, at := range a.Pending {
-		pending[l.convertArg(a, k)] = at
+		pending[convert(k)] = at
 	}
 	a.Pending = pending
 }
@@ -192,5 +218,18 @@ func (l *Learner) convertArg(a *Agent, k string) string {
 			red = jsonText(red[:event.MaxArgLen])
 		}
 	}
-	return fkey(kind, name+"="+red+printMark+fingerprint(l.key, a.TenantID, a.AgentID, raw))
+	return fkey(kind, name+"="+red+printMark+fingerprint(l.key, a.TenantID, a.AgentID, kind, raw))
+}
+
+// convertDestination returns the current key of a raw destination of agent a.
+//
+// [SECURE]: raw came from an agent, so a fingerprint at its end is not trusted
+// but followed by its own. If the file has lost bytes that are not valid
+// UTF-8, the destination alerts once more, as it did in older versions.
+func (l *Learner) convertDestination(a *Agent, raw string) string {
+	red := redact.URI(raw)
+	if red == raw && len(raw) <= redact.MaxURI && !printSuffix.MatchString(raw) {
+		return fkey(KindEgress, raw)
+	}
+	return fkey(KindEgress, jsonText(red)+printMark+fingerprint(l.key, a.TenantID, a.AgentID, KindEgress, raw))
 }

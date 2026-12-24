@@ -116,7 +116,7 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 	}
 
 	var out []Finding
-	acts := e.Operation == event.OpExecuteTool || e.ResourceURI != ""
+	acts := e.Operation == event.OpExecuteTool || e.RawURI() != ""
 	// Checks that need no profile come first, so they also apply to agents
 	// with no profile or no identity at all.
 	if e.AuthzDecision == "deny" && e.AuthzEffect == "occurred" {
@@ -177,7 +177,7 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 			"%s of %s data is not allowed by the declared profile", act, e.DataClass))
 	}
 
-	if leavesNetwork(e) && !p.AllowsEgress(e.ResourceURI, e.DestRelation) {
+	if leavesNetwork(e) && !p.AllowsEgress(e.RawURI(), e.DestRelation) {
 		sev := SevHigh
 		if confidentialOrAbove(e.DataClass) {
 			sev = SevCritical
@@ -200,7 +200,8 @@ var networkSchemes = map[string]bool{
 // destination: an outbound action (send, write, share, post, upload,
 // publish) on a network URI, or any action the source marked external.
 func leavesNetwork(e *event.Event) bool {
-	if e.ResourceURI == "" {
+	uri := e.RawURI()
+	if uri == "" {
 		return false
 	}
 	if e.DestRelation == "external" {
@@ -209,7 +210,7 @@ func leavesNetwork(e *event.Event) bool {
 	if !event.IsOutbound(e.ResourceAction) {
 		return false
 	}
-	scheme, _, ok := strings.Cut(e.ResourceURI, ":")
+	scheme, _, ok := strings.Cut(uri, ":")
 	return ok && networkSchemes[strings.ToLower(scheme)]
 }
 
@@ -243,6 +244,7 @@ func (d *Detector) firstSeen(e *event.Event) bool {
 	return true
 }
 
+// describe names an action in a finding, so it uses the redacted URI.
 func describe(e *event.Event) string {
 	switch {
 	case e.ToolName != "":

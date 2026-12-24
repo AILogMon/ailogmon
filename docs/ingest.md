@@ -26,6 +26,25 @@ Security context goes in `ailogmon.*` attributes, such as `ailogmon.principal.id
 
 Frameworks that emit OpenInference attributes instead of GenAI ones (for example some LangChain and CrewAI instrumentations) need mapping that is not in this version.
 
+### Redaction of resource URIs
+
+`ailogmon.resource.uri` can hold personal data and secrets. AILogMon redacts it before it stores the event or prints a finding:
+
+- the user part of email addresses; the domain stays, because it shows where data goes: `mailto:[USER]@acme.sg`
+- the user name, password or token before the host: `https://[USER]@api.example/`
+- the values of credential parameters in the query and fragment, such as `token`, `sig`, `password`, `code` and `X-Amz-Signature`
+- the secret of a Slack webhook
+- the card numbers, phone numbers, NRICs, keys and tokens that are also redacted in other text
+- any run of 8 or more digits, as `[NUMBER]` or `[CARD]`, also in a host or path: a cloud account ID such as the one in `https://<account>.dkr.ecr.<region>.amazonaws.com/` is replaced
+
+A `mailto` URI is rebuilt instead, because only its recipients matter as evidence. Every recipient in the address part, `to`, `cc` and `bcc` keeps its host and nothing else. Any other header, such as the subject or body, keeps its name, and its value becomes `[TEXT]`: `mailto:[USER]@acme.sg?cc=[USER]@partner.example&subject=[TEXT]`. The result is not percent-encoded.
+
+Percent-encoded values are found up to three layers deep. A URI without any of these is stored exactly as it arrived, unless it is longer than 8 KiB. Then it is cut after a separator such as `/`, `&` or `,` and ends with `[TRUNCATED]`, so recipients or parameters after that are not in the evidence. The placeholders can make a stored `mailto` URI longer than 8 KiB, up to four times.
+
+Detection does not get weaker: the egress rules and the [baseline](baseline.md#redacted-values) use the original URI, which is only in memory while the event is handled. The evidence hash covers the redacted event, so a stored event can be verified, but the original URI cannot be recovered from it or proven by it.
+
+Redaction is pattern based. It can miss a name in a path, a secret under an unusual parameter name or in a path, and data in another encoding, such as Base64 or `+` for a space. In a `mailto` URI, a recipient without an `@` is kept if it looks like a domain, as in `mailto:acme.sg`, so `mailto:first.last` is kept too. Redaction can also remove something harmless, such as `page_token`. If the port of a URL is not a number, the text after the host may be a password with an unescaped `/`, so everything up to the next `@` is removed, and the host with it: `https://evil.com:80x/collect?to=a@good.sg` is shown as `https://[USER]@good.sg`. The egress decision is still about the original. Do not put secrets in URIs that you send.
+
 ## Pull AgentCore spans from CloudWatch Logs
 
 With CloudWatch Transaction Search on, AgentCore Runtime writes every span as a log event in CloudWatch Logs. AILogMon can read them there, so nothing changes in the agent. Where the spans go depends on the agent ([AWS docs](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/observability-configure.html#observability-configure-unified-traces)):

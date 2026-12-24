@@ -155,7 +155,6 @@ func Span(tenantID string, _ *resourcepb.Resource, res map[string]*commonpb.AnyV
 		DelegationChain:   a.list(AttrDelegation),
 		ToolName:          a.str(AttrToolName),
 		ToolCallID:        a.str(AttrToolCallID),
-		ResourceURI:       a.str(AttrResourceURI),
 		ResourceAction:    a.str(AttrResourceAct),
 		DestRelation:      a.str(AttrDestRelation),
 		DataClass:         a.str(AttrDataClass),
@@ -168,6 +167,10 @@ func Span(tenantID string, _ *resourcepb.Resource, res map[string]*commonpb.AnyV
 		RemediationAction: a.str(AttrRemediation),
 		TenantID:          tenantID,
 		ReceivedAt:        now.UTC(),
+	}
+	uri := a.str(AttrResourceURI)
+	if e.ResourceURI = redact.URI(uri); e.ResourceURI != uri {
+		e.RawResourceURI = uri
 	}
 	for k, v := range a.span {
 		if name, ok := strings.CutPrefix(k, AttrArgsPrefix); ok && name != "" {

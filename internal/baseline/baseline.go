@@ -8,7 +8,8 @@
 //
 //   - tools used, tool + action, and tool + action + data class;
 //   - argument facts (ailogmon.args.*) per tool, redacted (see args.go);
-//   - outbound destinations of send, write, share and post actions;
+//   - outbound destinations of send, write, share and post actions, redacted
+//     in the same way;
 //   - tool-to-tool transitions within a session;
 //   - tool calls per session.
 //
@@ -86,7 +87,7 @@ type Learner struct {
 
 	mu     sync.Mutex
 	agents map[string]*Agent
-	key    *cryptosuite.FingerprintKey // for redacted arguments; set by Load
+	key    *cryptosuite.FingerprintKey // for redacted values; set by Load
 }
 
 // Agent is one agent's learned behaviour. Exported for persistence.
@@ -109,7 +110,7 @@ type Agent struct {
 	CallsMax  int     `json:"calls_max"`
 
 	open   map[string]*session
-	prints map[string]string // fingerprint -> stored argument key
+	prints map[string]string // fingerprint -> stored key
 }
 
 type session struct {
@@ -140,12 +141,13 @@ func SplitKey(k string) (kind, key string) {
 }
 
 // feature is one behaviour an event shows. print and plain are set for
-// arguments only. plain is the raw key, or empty if that is never stored as it
-// is; it must not reach a finding, because it may hold what key redacts.
+// arguments and destinations only. plain is the raw key, or empty if that is
+// never stored as it is; it must not reach a finding, because it may hold what key redacts.
 type feature struct{ kind, key, print, plain string }
 
-// features lists what an event shows about the agent's behaviour.
-func (l *Learner) features(e *event.Event, prevTool string) []feature {
+// features lists what an event shows about the agent's behaviour, except the
+// transition. It needs no lock, because the work depends on the event's size.
+func features(key *cryptosuite.FingerprintKey, e *event.Event) []feature {
 	if e.ToolName == "" {
 		return nil
 	}
@@ -163,40 +165,66 @@ func (l *Learner) features(e *event.Event, prevTool string) []feature {
 	}
 	sort.Strings(names)
 	for _, k := range names {
-		out = append(out, l.argFeature(e, k))
+		out = append(out, argFeature(key, e, k))
 	}
-	if d := destination(e); d != "" {
-		out = append(out, feature{kind: KindEgress, key: d})
-	}
-	if prevTool != "" {
-		out = append(out, feature{kind: KindTransition, key: prevTool + " -> " + t})
+	if raw, shown := destination(e); raw != "" {
+		out = append(out, redactedFeature(key, e, KindEgress, shown, raw, shown != raw))
 	}
 	return out
 }
 
 // destination normalizes the target of an outbound action: scheme, host
 // and up to two path segments for URLs (so a new channel or bucket counts,
-// a new message ID does not), or the address domain for mailto.
-func destination(e *event.Event) string {
-	if !event.IsOutbound(e.ResourceAction) || e.ResourceURI == "" {
-		return ""
+// a new message ID does not), or the address domain for mailto. raw is what
+// destinations are compared by; only shown, the redacted form, may be stored.
+func destination(e *event.Event) (raw, shown string) {
+	uri := e.RawURI()
+	if !event.IsOutbound(e.ResourceAction) || uri == "" {
+		return "", ""
 	}
-	u, err := url.Parse(e.ResourceURI)
+	u, err := url.Parse(uri)
 	if err != nil || u.Scheme == "" {
-		return e.ResourceURI
+		return uri, redact.URI(uri)
 	}
 	if u.Scheme == "mailto" {
-		addr := u.Opaque
-		if i := strings.LastIndex(addr, "@"); i >= 0 {
-			return "mailto:" + strings.ToLower(addr[i+1:])
+		at := strings.LastIndex(u.Opaque, "@")
+		if at < 0 {
+			raw = "mailto:" + u.Opaque
+			return raw, redact.URI(raw)
 		}
-		return "mailto:" + addr
+		host := "mailto:" + u.Opaque[at+1:]
+		return strings.ToLower(host), redact.URI(shownHost(host))
 	}
-	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(segs) > 2 {
-		segs = segs[:2]
+	path := strings.Trim(u.Path, "/")
+	segs := strings.SplitN(path, "/", 3)
+	segs = segs[:min(len(segs), 2)]
+	host := u.Scheme + "://" + u.Host
+	raw = strings.ToLower(host) + "/" + strings.Join(segs, "/")
+	// [SECURE]: redact before cutting, because what follows can show that a
+	// segment holds a password. After the cut, "https:", "" and the host come
+	// before the segments.
+	all := strings.Split(redact.URI(shownHost(host)+"/"+path+"/?"+u.RawQuery+"#"+u.Fragment), "/")
+	return raw, redact.URI(strings.Join(all[:min(len(all), 3+len(segs))], "/"))
+}
+
+// shownHost returns host in lower case, unless it holds something to redact.
+// [SECURE]: a key or token is not recognised in lower case. The text can then
+// differ for equal destinations; see storedKey.
+func shownHost(host string) string {
+	if redact.URI(host) != host {
+		return host
 	}
-	return strings.ToLower(u.Scheme+"://"+u.Host) + "/" + strings.Join(segs, "/")
+	return strings.ToLower(host)
+}
+
+// fingerprintKey returns the key, and creates it on first use.
+func (l *Learner) fingerprintKey() *cryptosuite.FingerprintKey {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.key == nil {
+		l.key = cryptosuite.NewFingerprintKey()
+	}
+	return l.key
 }
 
 // Observe learns from one event and returns its baseline findings. prior
@@ -217,13 +245,16 @@ func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Findi
 		at = e.ReceivedAt
 	}
 
+	var feats []feature
+	if clean {
+		// All tenants share the lock, so it is not held for this.
+		feats = features(l.fingerprintKey(), e)
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.agents == nil {
 		l.agents = map[string]*Agent{}
-	}
-	if l.key == nil {
-		l.key = cryptosuite.NewFingerprintKey()
 	}
 	ak := e.TenantID + "|" + e.AgentID
 	a := l.agents[ak]
@@ -260,8 +291,10 @@ func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Findi
 		out = append(out, l.activated(e, a)...)
 	}
 
-	feats := l.features(e, s.lastTool)
 	if e.ToolName != "" {
+		if s.lastTool != "" {
+			feats = append(feats, feature{kind: KindTransition, key: s.lastTool + " -> " + e.ToolName})
+		}
 		s.lastTool = e.ToolName
 		s.calls++
 	}
@@ -493,8 +526,9 @@ func (l *Learner) Agents() []Agent {
 	return out
 }
 
-// fileVersion 2 holds redacted argument keys; version 1 held raw values.
-const fileVersion = 2
+// fileVersion 3 holds redacted keys. Version 2 held raw destinations, and
+// version 1 also held raw argument values.
+const fileVersion = 3
 
 type file struct {
 	Version int     `json:"version"`
@@ -508,12 +542,7 @@ func makeStateDir(file string) error { return os.MkdirAll(filepath.Dir(file), 0o
 // Save writes every baseline to path atomically. The key that its
 // fingerprints need is kept in the key file next to it.
 func (l *Learner) Save(path string) error {
-	l.mu.Lock()
-	if l.key == nil {
-		l.key = cryptosuite.NewFingerprintKey()
-	}
-	key := l.key
-	l.mu.Unlock()
+	key := l.fingerprintKey()
 	if k, err := ensureKey(keyPath(path), key); err != nil {
 		return err
 	} else if !k.Equal(key) {
@@ -535,8 +564,8 @@ func (l *Learner) Save(path string) error {
 
 // Load reads baselines saved by Save, and the key file next to them, which
 // it creates if missing. A missing baseline file is not an error. Call Load
-// before Observe: it replaces the learner's key. Argument keys of a version
-// 1 file are converted, so the next Save writes no raw values.
+// before Observe: it replaces the learner's key. The keys of an older file
+// are converted, so the next Save writes no raw values.
 func (l *Learner) Load(path string) error {
 	var f file
 	b, err := os.ReadFile(path)
@@ -550,7 +579,7 @@ func (l *Learner) Load(path string) error {
 	} else {
 		f.Version = fileVersion // no file yet
 	}
-	if f.Version != 1 && f.Version != fileVersion {
+	if f.Version < 1 || f.Version > fileVersion {
 		return fmt.Errorf("%s: unsupported baseline file version %d", path, f.Version)
 	}
 	l.mu.Lock()
@@ -571,8 +600,8 @@ func (l *Learner) Load(path string) error {
 		if a.Features == nil {
 			a.Features = map[string]int{}
 		}
-		if f.Version == 1 {
-			l.convertArgs(&a)
+		if f.Version < fileVersion {
+			l.convertKeys(&a, f.Version)
 		}
 		a.indexPrints()
 		l.agents[a.TenantID+"|"+a.AgentID] = &a

@@ -216,11 +216,11 @@ func TestDestination(t *testing.T) {
 		"s3://bucket/a/b/c":                  "s3://bucket/a/b",
 		"queue-name":                         "queue-name",
 	} {
-		if got := destination(&event.Event{ResourceAction: "send", ResourceURI: in}); got != want {
+		if got, shown := destination(&event.Event{ResourceAction: "send", ResourceURI: in}); got != want || shown != want {
 			t.Errorf("%s: got %s want %s", in, got, want)
 		}
 	}
-	if destination(&event.Event{ResourceAction: "read", ResourceURI: "https://x"}) != "" {
+	if raw, shown := destination(&event.Event{ResourceAction: "read", ResourceURI: "https://x"}); raw != "" || shown != "" {
 		t.Error("reads have no destination")
 	}
 }
@@ -357,7 +357,7 @@ func TestSavedFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{
- "version": 2,
+ "version": 3,
  "agents": [
   {
    "tenant_id": "t",
