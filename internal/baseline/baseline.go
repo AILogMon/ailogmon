@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -471,7 +472,8 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
-// Agents returns copies of every agent's baseline, sorted.
+// Agents returns copies of every agent's baseline, sorted. They share no maps
+// with the learner, so they can be read while it keeps learning.
 func (l *Learner) Agents() []Agent {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -479,6 +481,7 @@ func (l *Learner) Agents() []Agent {
 	for _, a := range l.agents {
 		c := *a
 		c.open, c.prints = nil, nil
+		c.Features, c.Pending = maps.Clone(a.Features), maps.Clone(a.Pending)
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool {
