@@ -8,7 +8,7 @@ AILogMon is one binary, `ailogmon`, also shipped as a container image (`ghcr.io/
 
 - Declared profiles: one JSON file per agent version, in one directory. See `examples/profiles/`.
 - An API key that agents or the Collector present. Generate one with `openssl rand -hex 32`.
-- A place for state: the baseline file and, if you use it, the CloudWatch checkpoint. In the image this is `/var/lib/ailogmon`.
+- A place for state: the baseline file, its key file (`<baseline-file>.key`) and, if you use it, the CloudWatch checkpoint. In the image this is `/var/lib/ailogmon`.
 
 ## Run the container
 
@@ -70,10 +70,10 @@ New AgentCore agents write spans to their own log group; older agents, gateways,
 
 ## Operations
 
-- **State**: back up `/var/lib/ailogmon`. Losing the baseline file restarts learning; losing a CloudWatch checkpoint replays `-cloudwatch-lookback`. With several log groups there is one checkpoint file per group.
+- **State**: back up `/var/lib/ailogmon`. Losing the baseline file restarts learning. Losing its key file, `baseline.json.key`, makes argument values that were redacted alert once more (see [baseline.md](baseline.md#redacted-arguments)). Keep the key file private (mode 0600) and back it up separately from the baseline file if you can: together they allow guessing of redacted values. The state directory must support hard links, which are used to create the key file safely. Losing a CloudWatch checkpoint replays `-cloudwatch-lookback`. With several log groups there is one checkpoint file per group.
 - **Sessions**: a session with no events for 15 minutes (`-session-idle`) is closed and anchored in its agent's chain. On shutdown every open session is anchored. A late event within 24 hours continues the session's chain in a new segment, anchored on its own. Events resent by an exporter are recognised by event ID and recorded once. Events without a session ID are chained per trace.
 - **Profiles** are read at start; restart to load new ones.
-- **Baseline approvals**: stop the server, then use `ailogmon baseline list|approve` (see [baseline.md](baseline.md)).
+- **Baseline approvals**: stop the server, then use `ailogmon baseline list|approve` as the same user as the server (see [baseline.md](baseline.md)).
 - **One tenant per process** in this version: the API key maps to `-tenant`.
 
 ## Limits of v0.1.0

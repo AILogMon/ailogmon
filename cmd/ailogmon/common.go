@@ -51,7 +51,7 @@ func (e *engineFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&e.grace, "grace", 0, "grace period after profile approval in which undeclared tools are anomalies, not violations (0 = default deny)")
 	fs.StringVar(&e.digest, "digest", cryptosuite.DefaultDigest, "digest for new evidence hashes: "+strings.Join(cryptosuite.Approved(), ", ")+"; existing records verify by their own label")
 	fs.BoolVar(&e.noBaseline, "no-baseline", false, "turn off the learned baseline")
-	fs.StringVar(&e.baselineFile, "baseline-file", "", "file that keeps learned baselines between runs; empty keeps them in memory")
+	fs.StringVar(&e.baselineFile, "baseline-file", "", "file that keeps learned baselines between runs, with its key in <file>.key; empty keeps them in memory")
 	fs.DurationVar(&e.minLearn, "baseline-min-learn", baseline.DefaultMinLearn, "shortest learning period per agent")
 	fs.IntVar(&e.minSessions, "baseline-min-sessions", baseline.DefaultMinSessions, "sessions an agent must have before learning ends")
 	fs.DurationVar(&e.maxLearn, "baseline-max-learn", baseline.DefaultMaxLearn, "learning ends after this long even with few sessions")

@@ -4,6 +4,7 @@
 package mapping
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	"github.com/AILogMon/ailogmon/internal/event"
+	"github.com/AILogMon/ailogmon/internal/evidence"
 	td "github.com/AILogMon/ailogmon/internal/testdata"
 )
 
@@ -91,5 +93,52 @@ func TestPlatformIdentityKept(t *testing.T) {
 	e := Spans("t1", td.Batch(sp), time.Now())[0]
 	if e.AgentID != "claims-bot" || e.PlatformAgentID == "" || e.PlatformAgentID == e.AgentID {
 		t.Fatalf("agent %q platform %q", e.AgentID, e.PlatformAgentID)
+	}
+}
+
+func TestArgumentFactsRedacted(t *testing.T) {
+	// Built at run time so that no token-shaped literal is in the repository.
+	token := "github_pat_" + strings.Repeat("A1", 11) + "_" + strings.Repeat("b2C", 19) + "d3"
+	email := "wei.lim@" + "example.com"
+	pad := strings.Repeat("x", 49) + " "
+	cases := map[string]struct{ in, args, raw string }{
+		"email":              {"ask " + email, "ask [EMAIL]", "ask " + email},
+		"token across limit": {pad + token, pad + "[SECRET]", (pad + token)[:maxArgLen]},
+		"email across limit": {pad + "  " + email, pad + "  [EMAIL]", (pad + "  " + email)[:maxArgLen]},
+		"placeholder cut":    {pad + "0123456 " + token, pad + "0123456 [SECRE", pad + "0123456 github"},
+		"unchanged":          {"anyone", "anyone", ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			sp := td.ToolSpan(1, "crm.note", td.S("ailogmon.args.note", c.in))
+			e := Spans("t1", td.Batch(sp), time.Now())[0]
+			if e.Args["note"] != c.args || e.RawArgs["note"] != c.raw {
+				t.Fatalf("args %q raw %q", e.Args["note"], e.RawArgs["note"])
+			}
+			if _, ok := e.RawArgs["note"]; ok != (c.raw != "") {
+				t.Fatal("raw value kept although redaction changed nothing, or lost")
+			}
+			b, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.raw != "" && strings.Contains(string(b), c.raw) || strings.Contains(string(b), "RawArgs") {
+				t.Fatalf("raw value encoded: %s", b)
+			}
+		})
+	}
+}
+
+// The hash was computed before arguments were redacted: events whose values
+// redaction does not change must keep the same hash input.
+func TestUnchangedArgumentsKeepEventHash(t *testing.T) {
+	sp := td.ToolSpan(1, "sharepoint.share", td.S("ailogmon.args.scope", "anyone"), td.S("ailogmon.args.note", strings.Repeat("long note ", 10)))
+	e := Spans("t1", td.Batch(sp), time.Unix(1_765_000_000, 0))[0]
+	h, err := evidence.Hash(&e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "sha256:eee5cb6b5c1c6f611e0709831fb098db2ba1c077f30700b9b3f81e0ffd0e6bad"; h != want {
+		t.Fatalf("hash %s, want %s", h, want)
 	}
 }

@@ -5,3 +5,4 @@
 baseline.json
 cloudwatch-checkpoint.json
 deploy/compose/.env
+*.key

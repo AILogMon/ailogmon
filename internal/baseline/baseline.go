@@ -7,7 +7,7 @@
 // For every agent it records, per tenant:
 //
 //   - tools used, tool + action, and tool + action + data class;
-//   - argument facts (ailogmon.args.*) per tool;
+//   - argument facts (ailogmon.args.*) per tool, redacted (see args.go);
 //   - outbound destinations of send, write, share and post actions;
 //   - tool-to-tool transitions within a session;
 //   - tool calls per session.
@@ -85,6 +85,7 @@ type Learner struct {
 
 	mu     sync.Mutex
 	agents map[string]*Agent
+	key    *cryptosuite.FingerprintKey // for redacted arguments; set by Load
 }
 
 // Agent is one agent's learned behaviour. Exported for persistence.
@@ -106,7 +107,8 @@ type Agent struct {
 	CallsM2   float64 `json:"calls_m2"`
 	CallsMax  int     `json:"calls_max"`
 
-	open map[string]*session
+	open   map[string]*session
+	prints map[string]string // fingerprint -> stored argument key
 }
 
 type session struct {
@@ -119,7 +121,7 @@ type session struct {
 
 // New returns a Learner with the default cold start.
 func New(p *profile.Store) *Learner {
-	return &Learner{MinLearn: DefaultMinLearn, MinSessions: DefaultMinSessions, MaxLearn: DefaultMaxLearn, Profiles: p, agents: map[string]*Agent{}}
+	return &Learner{MinLearn: DefaultMinLearn, MinSessions: DefaultMinSessions, MaxLearn: DefaultMaxLearn, Profiles: p, agents: map[string]*Agent{}, key: cryptosuite.NewFingerprintKey()}
 }
 
 // Active reports whether the agent has left learning.
@@ -136,17 +138,22 @@ func SplitKey(k string) (kind, key string) {
 	return
 }
 
+// feature is one behaviour an event shows. print and plain are set for
+// arguments only. plain is the raw key, or empty if that is never stored as it
+// is; it must not reach a finding, because it may hold what key redacts.
+type feature struct{ kind, key, print, plain string }
+
 // features lists what an event shows about the agent's behaviour.
-func features(e *event.Event, prevTool string) [][2]string {
+func (l *Learner) features(e *event.Event, prevTool string) []feature {
 	if e.ToolName == "" {
 		return nil
 	}
 	t := e.ToolName
-	out := [][2]string{{KindTool, t}}
+	out := []feature{{kind: KindTool, key: t}}
 	if e.ResourceAction != "" {
-		out = append(out, [2]string{KindAction, t + " " + e.ResourceAction})
+		out = append(out, feature{kind: KindAction, key: t + " " + e.ResourceAction})
 		if e.DataClass != "" {
-			out = append(out, [2]string{KindDataClass, t + " " + e.ResourceAction + " " + e.DataClass})
+			out = append(out, feature{kind: KindDataClass, key: t + " " + e.ResourceAction + " " + e.DataClass})
 		}
 	}
 	names := make([]string, 0, len(e.Args))
@@ -155,13 +162,13 @@ func features(e *event.Event, prevTool string) [][2]string {
 	}
 	sort.Strings(names)
 	for _, k := range names {
-		out = append(out, [2]string{KindArg, t + " " + k + "=" + e.Args[k]})
+		out = append(out, l.argFeature(e, k))
 	}
 	if d := destination(e); d != "" {
-		out = append(out, [2]string{KindEgress, d})
+		out = append(out, feature{kind: KindEgress, key: d})
 	}
 	if prevTool != "" {
-		out = append(out, [2]string{KindTransition, prevTool + " -> " + t})
+		out = append(out, feature{kind: KindTransition, key: prevTool + " -> " + t})
 	}
 	return out
 }
@@ -214,6 +221,9 @@ func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Findi
 	if l.agents == nil {
 		l.agents = map[string]*Agent{}
 	}
+	if l.key == nil {
+		l.key = cryptosuite.NewFingerprintKey()
+	}
 	ak := e.TenantID + "|" + e.AgentID
 	a := l.agents[ak]
 	if a == nil {
@@ -249,7 +259,7 @@ func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Findi
 		out = append(out, l.activated(e, a)...)
 	}
 
-	feats := features(e, s.lastTool)
+	feats := l.features(e, s.lastTool)
 	if e.ToolName != "" {
 		s.lastTool = e.ToolName
 		s.calls++
@@ -259,24 +269,24 @@ func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Findi
 	}
 	if !a.Active() {
 		for _, f := range feats {
-			a.Features[fkey(f[0], f[1])]++
+			a.Features[a.storedKey(f)]++
 		}
 		return out
 	}
 	for _, f := range feats {
-		k := fkey(f[0], f[1])
+		k := a.storedKey(f)
 		if a.Features[k] > 0 {
 			a.Features[k]++
 			continue
 		}
-		if f[0] == KindTransition && !l.knownTools(a, f[1]) {
+		if f.kind == KindTransition && !l.knownTools(a, f.key) {
 			continue // a new tool already says it
 		}
 		if _, pending := a.Pending[k]; pending {
 			continue // reported once already
 		}
-		out = append(out, finding(e, rulePrefixFeature+f[0], severity(e, f[0]), class(f[0]),
-			"%s: %s not seen in this agent's baseline (learned since %s)", label(f[0]), f[1], a.FirstSeen.Format("2006-01-02")))
+		out = append(out, finding(e, rulePrefixFeature+f.kind, severity(e, f.kind), class(f.kind),
+			"%s: %s not seen in this agent's baseline (learned since %s)", label(f.kind), f.key, a.FirstSeen.Format("2006-01-02")))
 		if l.AutoAbsorb {
 			a.Features[k] = 1
 		} else {
@@ -468,7 +478,7 @@ func (l *Learner) Agents() []Agent {
 	out := make([]Agent, 0, len(l.agents))
 	for _, a := range l.agents {
 		c := *a
-		c.open = nil
+		c.open, c.prints = nil, nil
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -480,18 +490,37 @@ func (l *Learner) Agents() []Agent {
 	return out
 }
 
+// fileVersion 2 holds redacted argument keys; version 1 held raw values.
+const fileVersion = 2
+
 type file struct {
 	Version int     `json:"version"`
 	Agents  []Agent `json:"agents"`
 }
 
-// Save writes every baseline to path atomically.
+// makeStateDir creates the folder that holds a state file. Other users have
+// no access to it.
+func makeStateDir(file string) error { return os.MkdirAll(filepath.Dir(file), 0o750) }
+
+// Save writes every baseline to path atomically. The key that its
+// fingerprints need is kept in the key file next to it.
 func (l *Learner) Save(path string) error {
-	b, err := json.MarshalIndent(file{Version: 1, Agents: l.Agents()}, "", " ")
+	l.mu.Lock()
+	if l.key == nil {
+		l.key = cryptosuite.NewFingerprintKey()
+	}
+	key := l.key
+	l.mu.Unlock()
+	if k, err := ensureKey(keyPath(path), key); err != nil {
+		return err
+	} else if !k.Equal(key) {
+		return fmt.Errorf("%s: holds a different key than this baseline was learned with", keyPath(path))
+	}
+	b, err := json.MarshalIndent(file{Version: fileVersion, Agents: l.Agents()}, "", " ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := makeStateDir(path); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
@@ -501,24 +530,36 @@ func (l *Learner) Save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// Load reads baselines saved by Save. A missing file is not an error.
+// Load reads baselines saved by Save, and the key file next to them, which
+// it creates if missing. A missing baseline file is not an error. Call Load
+// before Observe: it replaces the learner's key. Argument keys of a version
+// 1 file are converted, so the next Save writes no raw values.
 func (l *Learner) Load(path string) error {
+	var f file
 	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	var f file
-	if err := json.Unmarshal(b, &f); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+	if err == nil {
+		if err := json.Unmarshal(b, &f); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	} else {
+		f.Version = fileVersion // no file yet
 	}
-	if f.Version != 1 {
+	if f.Version != 1 && f.Version != fileVersion {
 		return fmt.Errorf("%s: unsupported baseline file version %d", path, f.Version)
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.key == nil {
+		l.key = cryptosuite.NewFingerprintKey()
+	}
+	key, err := ensureKey(keyPath(path), l.key)
+	if err != nil {
+		return err
+	}
+	l.key = key
 	if l.agents == nil {
 		l.agents = map[string]*Agent{}
 	}
@@ -527,6 +568,10 @@ func (l *Learner) Load(path string) error {
 		if a.Features == nil {
 			a.Features = map[string]int{}
 		}
+		if f.Version == 1 {
+			l.convertArgs(&a)
+		}
+		a.indexPrints()
 		l.agents[a.TenantID+"|"+a.AgentID] = &a
 	}
 	return nil

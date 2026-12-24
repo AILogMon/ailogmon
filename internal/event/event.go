@@ -63,8 +63,13 @@ type Event struct {
 
 	// Args holds categorical facts about the tool call's arguments, set by
 	// the agent SDK as ailogmon.args.<name> (for example args.scope=anyone or
-	// args.class=delete_without_where). Never raw argument values.
+	// args.class=delete_without_where). Nothing makes an SDK send only
+	// categories, so each value is redacted, then cut to MaxArgLen bytes.
 	Args map[string]string `json:"args,omitempty"`
+	// RawArgs holds the original value, cut to MaxArgLen bytes, of each
+	// argument that redaction changed. It is only for the baseline learner to
+	// compare, in memory: it must not be encoded, logged or stored.
+	RawArgs map[string]string `json:"-"`
 
 	// 8. Data classification
 	DataClass string `json:"data_class,omitempty"`
@@ -98,6 +103,9 @@ type Event struct {
 	ReceivedAt   time.Time `json:"received_at"`
 	SchemaIssues []string  `json:"schema_issues,omitempty"`
 }
+
+// MaxArgLen bounds argument facts, in bytes: they are categories, not content.
+const MaxArgLen = 64
 
 // Operation names used by the rules (OTel GenAI values).
 const (
