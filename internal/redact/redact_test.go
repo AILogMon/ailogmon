@@ -76,3 +76,22 @@ func TestTextGitHubFineGrainedToken(t *testing.T) {
 		})
 	}
 }
+
+// Summary runs the email pattern before the token rule, so a token directly
+// before "@host" may become [USER]. No part of the token may be left over.
+func TestSummaryTokenBeforeHost(t *testing.T) {
+	// Built at run time so that no token-shaped literal is in the repository.
+	token := "github_pat_" + strings.Repeat("A1", 11) + "_" + strings.Repeat("b2C", 19) + "d3"
+	cases := []struct{ name, in, want string }{
+		{"in a URL", "https://x:" + token + "@github.com/o/r", "https://x:[USER]@github.com/o/r"},
+		{"host without a dot", "https://x:" + token + "@localhost/o/r", "https://x:[SECRET]@localhost/o/r"},
+		{"after equals", "GITHUB_TOKEN=" + token, "GITHUB_TOKEN=[SECRET]"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Summary(c.in); got != c.want {
+				t.Errorf("Summary(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
