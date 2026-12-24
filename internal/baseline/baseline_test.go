@@ -5,7 +5,9 @@ package baseline
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,5 +242,158 @@ func TestSaveLoad(t *testing.T) {
 	}
 	if got := rules(m.Observe(g.ev(at, "q", "db.export", "read", "internal", ""), nil)); len(got) != 0 {
 		t.Fatalf("pending lost: %v", got)
+	}
+}
+
+func TestAgentsAreIndependentCopies(t *testing.T) {
+	l, g, at := active(t)
+	l.Observe(g.ev(at, "p", "db.export", "read", "internal", ""), nil)
+	known, pending := Key(KindTool, "db.read"), Key(KindTool, "db.export")
+
+	before := l.Agents()[0]
+	count := before.Features[known]
+	l.Observe(g.ev(at, "q", "db.read", "read", "internal", ""), nil)
+	l.Approve("t", "a1")
+	if _, ok := before.Pending[pending]; !ok || before.Features[known] != count || before.Features[pending] != 0 {
+		t.Errorf("the learner changed a returned copy: %+v", before)
+	}
+
+	after := l.Agents()[0]
+	clear(after.Features)
+	after.Pending[known] = at
+	if a := l.Agents()[0]; a.Features[known] != count+1 || len(a.Pending) != 0 {
+		t.Errorf("a returned copy changed the learner: %+v", a)
+	}
+}
+
+// Run with -race: the readers must not share maps with a learner in use.
+func TestReadWhileLearning(t *testing.T) {
+	for name, read := range map[string]func(l *Learner, path string) error{
+		"Save": (*Learner).Save,
+		"Agents": func(l *Learner, _ string) error {
+			agents := l.Agents()
+			// Learning that starts after the copy is never ordered before the
+			// reads below, so shared maps are reported however it is scheduled.
+			learned := make(chan struct{})
+			go func() {
+				defer close(learned)
+				l.Observe((&gen{}).ev(t0, "r", "db.read", "read", "internal", ""), nil)
+			}()
+			defer func() { <-learned }()
+			for _, a := range agents {
+				for k := range a.Features {
+					_ = a.Features[k]
+				}
+				for k := range a.Pending {
+					_ = a.Pending[k]
+				}
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, g, at := active(t)
+			path := filepath.Join(t.TempDir(), "baseline.json")
+			if err := l.Save(path); err != nil {
+				t.Fatal(err)
+			}
+			stop := make(chan struct{})
+			var started, done sync.WaitGroup
+			for _, write := range []func(i int){
+				func(i int) {
+					l.Observe(g.ev(at, fmt.Sprint("s", i), fmt.Sprint("tool", i%50), "read", "internal", ""), nil)
+				},
+				func(int) {
+					l.Approve("t", "a1")
+					l.CloseIdle(0, at)
+					if err := l.Load(path); err != nil {
+						t.Error(err)
+					}
+				},
+			} {
+				started.Add(1)
+				done.Add(1)
+				go func() {
+					defer done.Done()
+					write(0)
+					started.Done()
+					for i := 1; ; i++ {
+						select {
+						case <-stop:
+							return
+						default:
+							write(i)
+						}
+					}
+				}()
+			}
+			started.Wait()
+			for range 100 {
+				if err := read(l, path); err != nil {
+					t.Error(err)
+					break
+				}
+			}
+			close(stop)
+			done.Wait()
+		})
+	}
+}
+
+func TestSavedFormat(t *testing.T) {
+	l := New(nil)
+	l.agents["t|a1"] = &Agent{TenantID: "t", AgentID: "a1", FirstSeen: t0, LastSeen: t0, ActiveFrom: t0, Sessions: 2,
+		Features: map[string]int{Key(KindTool, "db.read"): 3, Key(KindAction, "db.read read"): 3},
+		Pending:  map[string]time.Time{Key(KindTool, "db.export"): t0},
+		CallsN:   1, CallsMean: 2, CallsM2: 0.5, CallsMax: 2}
+	// Only violations seen: nothing learned and nothing pending.
+	l.agents["t|a2"] = &Agent{TenantID: "t", AgentID: "a2", FirstSeen: t0, LastSeen: t0, Features: map[string]int{}}
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := l.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+ "version": 2,
+ "agents": [
+  {
+   "tenant_id": "t",
+   "agent_id": "a1",
+   "first_seen": "2026-12-01T09:00:00Z",
+   "last_seen": "2026-12-01T09:00:00Z",
+   "active_from": "2026-12-01T09:00:00Z",
+   "features": {
+    "action\u001fdb.read read": 3,
+    "tool\u001fdb.read": 3
+   },
+   "pending": {
+    "tool\u001fdb.export": "2026-12-01T09:00:00Z"
+   },
+   "sessions": 2,
+   "calls_n": 1,
+   "calls_mean": 2,
+   "calls_m2": 0.5,
+   "calls_max": 2
+  },
+  {
+   "tenant_id": "t",
+   "agent_id": "a2",
+   "first_seen": "2026-12-01T09:00:00Z",
+   "last_seen": "2026-12-01T09:00:00Z",
+   "active_from": "0001-01-01T00:00:00Z",
+   "features": {},
+   "sessions": 0,
+   "calls_n": 0,
+   "calls_mean": 0,
+   "calls_m2": 0,
+   "calls_max": 0
+  }
+ ]
+}`
+	if string(got) != want {
+		t.Errorf("saved file:\n%s\nwant:\n%s", got, want)
 	}
 }
