@@ -52,9 +52,14 @@ type Event struct {
 	DelegationChain []string `json:"delegation_chain,omitempty"`
 
 	// 7. Resource or tool
-	ToolName       string `json:"tool_name,omitempty"`
-	ToolCallID     string `json:"tool_call_id,omitempty"`
-	ResourceURI    string `json:"resource_uri,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	// ResourceURI is redacted (redact.URI). Use it for output, and RawURI for
+	// decisions: a redacted URI can name another destination.
+	ResourceURI string `json:"resource_uri,omitempty"`
+	// RawResourceURI holds the original if redaction changed it. It is only for
+	// detection, in memory: it must not be encoded, logged or stored.
+	RawResourceURI string `json:"-"`
 	ResourceAction string `json:"resource_action,omitempty"`
 	// DestRelation says who a send goes to, relative to the request:
 	// "principal" (the requester's own address on record), "internal" or
@@ -102,6 +107,14 @@ type Event struct {
 	TenantID     string    `json:"tenant_id"`
 	ReceivedAt   time.Time `json:"received_at"`
 	SchemaIssues []string  `json:"schema_issues,omitempty"`
+}
+
+// RawURI returns the resource URI as it arrived. It must not reach any output.
+func (e *Event) RawURI() string {
+	if e.RawResourceURI != "" {
+		return e.RawResourceURI
+	}
+	return e.ResourceURI
 }
 
 // MaxArgLen bounds argument facts, in bytes: they are categories, not content.

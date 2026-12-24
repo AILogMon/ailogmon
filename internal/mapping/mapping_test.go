@@ -142,3 +142,30 @@ func TestUnchangedArgumentsKeepEventHash(t *testing.T) {
 		t.Fatalf("hash %s, want %s", h, want)
 	}
 }
+
+func TestResourceURIIsRedacted(t *testing.T) {
+	for uri, want := range map[string]string{
+		"https://a.sg/x?page=2":                       "https://a.sg/x?page=2",
+		"https://a.sg/x?token=abc":                    "https://a.sg/x?token=[SECRET]",
+		"mailto:" + "wei.lim@" + "example.com?cc=a@b": "mailto:[USER]@example.com?cc=[USER]@b",
+	} {
+		e := Spans("t1", td.Batch(td.ToolSpan(1, "x", td.S("ailogmon.resource.uri", uri))), time.Unix(0, 0))[0]
+		if e.ResourceURI != want || e.RawURI() != uri || (e.RawResourceURI == "") != (uri == want) {
+			t.Errorf("%s: stored %q, raw %q", uri, e.ResourceURI, e.RawResourceURI)
+		}
+		// The encoding, which the evidence hash covers, has only the redacted URI.
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain := e
+		plain.RawResourceURI = ""
+		if p, _ := json.Marshal(plain); string(p) != string(b) {
+			t.Errorf("the raw URI changes the encoding: %s", b)
+		}
+		full, _ := evidence.Hash(&e)
+		if stored, _ := evidence.Hash(&plain); stored != full {
+			t.Errorf("the raw URI changes the hash")
+		}
+	}
+}

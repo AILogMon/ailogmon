@@ -52,7 +52,7 @@ func (p *Pipeline) Traces(tenantID string, rss []*tracepb.ResourceSpans) error {
 			continue
 		}
 		stored := e
-		stored.RawArgs = nil // only the baseline may see raw values
+		stored.RawArgs, stored.RawResourceURI = nil, "" // only detection may see raw values
 		p.Sink.Event(stored)
 		fs := p.Detector.Evaluate(&e)
 		if p.Baseline != nil {

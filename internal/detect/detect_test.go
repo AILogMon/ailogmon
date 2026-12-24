@@ -4,12 +4,15 @@
 package detect
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/profile"
+	"github.com/AILogMon/ailogmon/internal/redact"
 )
 
 const agent = "arn:aws:bedrock-agentcore:ap-southeast-1:111122223333:runtime/claims_triage-AbCdEf1234"
@@ -191,5 +194,90 @@ func TestPlatformIDsInProfile(t *testing.T) {
 	m.Profile.Agent.PlatformIDs = []string{"arn:runtime/alias"}
 	if got := rules(d.Evaluate(&e)); len(got) != 1 || got[0] != "first_seen_tool" {
 		t.Fatalf("listed platform identity flagged: %v", got)
+	}
+}
+
+// Redaction must not change any decision, only the text of a finding.
+func TestDecisionsUseRawURI(t *testing.T) {
+	st := profile.NewStore()
+	if err := st.Add("dev", &profile.Profile{ProfileID: "p", Agent: profile.Agent{ID: agent, Version: "1.4.0"}, Platform: "agentcore",
+		ProposedBy: "owner", ApprovedBy: "security", Egress: []string{"good.sg", profile.EgressRequester}}); err != nil {
+		t.Fatal(err)
+	}
+	evaluate := func(uri, shown, relation string) (string, []Finding) {
+		e := event.Event{TenantID: "dev", AgentID: agent, AgentVersion: "1.4.0", EventID: "e",
+			ResourceAction: "send", DestRelation: relation, ResourceURI: shown}
+		if shown != uri {
+			e.RawResourceURI = uri
+		}
+		fs := New(st).Evaluate(&e)
+		e.AgentID = "unknown" // names the action, not only the URI
+		fs = append(fs, New(st).Evaluate(&e)...)
+		var got []string
+		for _, f := range fs {
+			got = append(got, f.Rule, f.Kind, f.Class, string(f.Severity), f.ID)
+		}
+		return fmt.Sprint(got), fs
+	}
+
+	outside := func(fs []Finding) bool { return len(fs) > 0 && fs[0].Rule == "undeclared_egress" }
+	for _, c := range []struct {
+		uri, relation string
+		outside       bool
+	}{
+		{"mailto:a@good.sg", "", false},
+		{"mailto:a@good.sg,b@evil.com", "", true},
+		{"mailto:a@good.sg?bcc=b%40evil.com", "", true},
+		{"mailto:a%40good.sg", "", false},
+		{"mailto:a%40evil.com%2Cb@good.sg", "", true},
+		{"mailto:a@evil.com", "principal", false},
+		{"mailto:a@evil.com?cc=b@evil.com", "principal", true},
+		{"https://good.sg@evil.com/", "", true},
+		{"https://evil.com@good.sg/", "", false},
+		{"https://u:p@good.sg/", "", false},
+		{"https://good.sg:443@evil.com/", "", true},
+		{"https://u:p/x@good.sg/", "", true}, // does not parse
+		{"https://good.sg/?token=a", "", false},
+		{"https://%zz/?token=a", "", true},
+		{"db://u:p@evil.com/", "", false},
+		{"db://u:p@evil.com/", "external", true},
+	} {
+		shown := redact.URI(c.uri)
+		_, fs := evaluate(c.uri, shown, c.relation)
+		if outside(fs) != c.outside {
+			t.Errorf("%s: %+v, want egress finding %v", c.uri, fs, c.outside)
+		}
+		for _, f := range fs {
+			if shown != c.uri && strings.Contains(f.Summary, c.uri) {
+				t.Errorf("summary holds the raw URI: %s", f.Summary)
+			}
+		}
+	}
+
+	r := rand.New(rand.NewPCG(1, 1))
+	parts := []string{"https://", "mailto:", "db://", "ftp:", "good.sg", "evil.com", "a@", "u:p@", "%40", "%2540", "%2C", ",", "/", "?", "#", "&", ":", ":443", ";",
+		"to=", "cc=", "token=", "%", " ", "\\", "\x00", "[", "x"}
+	changed := 0
+	for range 20000 {
+		var b strings.Builder
+		b.WriteString(parts[r.IntN(4)])
+		for range r.IntN(8) {
+			b.WriteString(parts[r.IntN(len(parts))])
+		}
+		uri, relation := b.String(), []string{"", "principal", "external"}[r.IntN(3)]
+		shown := redact.URI(uri)
+		if shown != uri {
+			changed++
+		}
+		want, _ := evaluate(uri, uri, relation)
+		// Also when nothing of the URI is left, not even the scheme.
+		for _, shown := range []string{shown, "[REDACTED]"} {
+			if got, _ := evaluate(uri, shown, relation); got != want {
+				t.Fatalf("%q shown as %q: %s with redaction, %s without", uri, shown, got, want)
+			}
+		}
+	}
+	if changed < 5000 {
+		t.Errorf("only %d URIs were redacted", changed)
 	}
 }

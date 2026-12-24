@@ -26,6 +26,22 @@ Security context goes in `ailogmon.*` attributes, such as `ailogmon.principal.id
 
 Frameworks that emit OpenInference attributes instead of GenAI ones (for example some LangChain and CrewAI instrumentations) need mapping that is not in this version.
 
+### Redaction of resource URIs
+
+`ailogmon.resource.uri` can hold personal data and secrets. AILogMon redacts it before it stores the event or prints a finding:
+
+- the user part of email addresses; the domain stays, because it shows where data goes: `mailto:[USER]@acme.sg`
+- the user name, password or token before the host: `https://[USER]@api.example/`
+- the values of credential parameters in the query and fragment, such as `token`, `sig`, `password`, `code` and `X-Amz-Signature`
+- the secret of a Slack webhook
+- the card numbers, phone numbers, NRICs, keys and tokens that are also redacted in other text
+
+Percent-encoded values are found up to three layers deep. A URI without any of these is stored exactly as it arrived.
+
+Detection does not get weaker: the egress rules and the [baseline](baseline.md#redacted-values) use the original URI, which is only in memory while the event is handled. The evidence hash covers the redacted event, so a stored event can be verified, but the original URI cannot be recovered from it or proven by it.
+
+Redaction is pattern based. It can miss a name in a path, a secret under an unusual parameter name or in a path, and data in another encoding, such as Base64 or `+` for a space. It can also remove something harmless, such as `page_token`. Do not put secrets in URIs that you send.
+
 ## Pull AgentCore spans from CloudWatch Logs
 
 With CloudWatch Transaction Search on, AgentCore Runtime writes every span as a log event in CloudWatch Logs. AILogMon can read them there, so nothing changes in the agent. Where the spans go depends on the agent ([AWS docs](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/observability-configure.html#observability-configure-unified-traces)):
