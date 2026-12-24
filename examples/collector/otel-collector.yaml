@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+# SPDX-License-Identifier: BUSL-1.1
+#
+# OpenTelemetry Collector config that forwards agent traces to AILogMon.
+# Tested with otelcol-contrib v0.142.0.
+#
+#   export AILOGMON_API_KEY=...        # the same key AILogMon serve uses
+#   otelcol-contrib --config examples/collector/otel-collector.yaml
+#
+# Agents send OTLP to the Collector as usual (gRPC 4317 or HTTP 4318 on the
+# Collector host). The Collector forwards traces to AILogMon over OTLP/gRPC,
+# and also writes them to a file that `ailogmon import` can replay later.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+
+exporters:
+  otlp/ailogmon:
+    # Change to your AILogMon host. Use TLS (remove "insecure") outside a
+    # trusted network: the API key travels in this header.
+    endpoint: ailogmon:4317
+    tls:
+      insecure: true
+    headers:
+      authorization: "Bearer ${env:AILOGMON_API_KEY}"
+  # Optional: keep a copy as OTLP JSON lines for replay with `ailogmon import`.
+  file/agent-traces:
+    path: ./agent-traces.jsonl
+
+service:
+  pipelines:
+    traces/ailogmon:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/ailogmon, file/agent-traces]
