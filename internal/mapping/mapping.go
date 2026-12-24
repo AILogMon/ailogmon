@@ -7,7 +7,6 @@
 package mapping
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/redact"
 )
@@ -183,8 +183,7 @@ func Span(tenantID string, _ *resourcepb.Resource, res map[string]*commonpb.AnyV
 		// The objective is kept for drift scoring, but only redacted; the
 		// hash is taken over the original so that it can still be matched.
 		if e.ObjectiveHash == "" {
-			sum := sha256.Sum256([]byte(obj))
-			e.ObjectiveHash = "sha256:" + hex.EncodeToString(sum[:])
+			e.ObjectiveHash = cryptosuite.Sum([]byte(obj))
 		}
 		e.ObjectiveText = redact.Text(obj)
 	}

@@ -5,7 +5,6 @@ package otlpfile
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -16,6 +15,8 @@ import (
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 )
 
 // AWS CloudWatch writes one span per log event in the aws/spans log group
@@ -153,8 +154,7 @@ func attrKey(kvs []*commonpb.KeyValue) string {
 		parts = append(parts, kv.GetKey()+"="+kv.GetValue().String())
 	}
 	sort.Strings(parts)
-	h := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(h[:])
+	return cryptosuite.ID([]byte(strings.Join(parts, "\x00")))
 }
 
 func hexID(s string, n int) ([]byte, error) {

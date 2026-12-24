@@ -64,4 +64,5 @@ To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC
 | `internal/pipeline` | Wires the steps together in one process |
 | `internal/ocsf` | Findings as OCSF Detection Finding records |
 | `internal/redact` | Removes secrets and personal data from stored text |
+| `internal/cryptosuite` | Every crypto choice in one place: approved digests, `-digest`, verification by label, TLS policy, signing interface ([docs/crypto.md](docs/crypto.md)) |
 | `internal/output` | Writes events, findings and anchors as JSON lines |

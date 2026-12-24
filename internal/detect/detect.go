@@ -7,13 +7,12 @@
 package detect
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/profile"
 )
@@ -99,9 +98,8 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 		case SevMedium:
 			kind = "anomaly"
 		}
-		sum := sha256.Sum256([]byte(e.TenantID + "|" + e.EventID + "|" + rule))
 		out := Finding{
-			ID: hex.EncodeToString(sum[:16]), Time: e.End,
+			ID: cryptosuite.ID([]byte(e.TenantID + "|" + e.EventID + "|" + rule)), Time: e.End,
 			Rule: rule, Kind: kind, Class: class, Severity: sev,
 			Summary:  fmt.Sprintf(format, args...),
 			TenantID: e.TenantID, Platform: string(e.Platform),
