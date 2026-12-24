@@ -533,7 +533,7 @@ func (l *Learner) Save(path string) error {
 // before Observe: it replaces the learner's key. Argument keys of a version
 // 1 file are converted, so the next Save writes no raw values.
 func (l *Learner) Load(path string) error {
-	f := file{Version: fileVersion}
+	var f file
 	b, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -542,6 +542,8 @@ func (l *Learner) Load(path string) error {
 		if err := json.Unmarshal(b, &f); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
+	} else {
+		f.Version = fileVersion // no file yet
 	}
 	if f.Version != 1 && f.Version != fileVersion {
 		return fmt.Errorf("%s: unsupported baseline file version %d", path, f.Version)

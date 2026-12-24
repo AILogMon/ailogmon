@@ -406,3 +406,14 @@ func TestFingerprintsDifferByTenantAndAgent(t *testing.T) {
 		t.Errorf("%d fingerprints for %d agents", len(seen), len(ids))
 	}
 }
+
+// A file without a version could hold raw values, so it is not guessed at.
+func TestLoadRejectsFileWithoutVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := os.WriteFile(path, []byte(`{"agents": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(nil).Load(path); err == nil {
+		t.Fatal("a baseline file without a version was accepted")
+	}
+}
