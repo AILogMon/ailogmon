@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+// SPDX-License-Identifier: BUSL-1.1
+
+package baseline
+
+// SECURITY CONTEXT
+// Entry Points  : argument values from agents; argument keys of older files
+// Trust Boundary: raw values must not leave this package
+// Data Sinks    : feature keys, which reach findings and the baseline file
+// Auth Required : No
+// Sensitive Data: Yes - raw argument values, in memory only; stored redacted
+// Known Risks   : redaction is pattern based (see internal/redact)
+// Created       : 2026-12-24
+
+import (
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
+	"github.com/AILogMon/ailogmon/internal/event"
+	"github.com/AILogMon/ailogmon/internal/redact"
+)
+
+// Argument keys are "<tool> <name>=<value>". If redaction changed the value,
+// the key ends with a fingerprint of the raw key: "note=[EMAIL]#h3fa9c1d2e4b7".
+// The "h" keeps an all-digit fingerprint from looking like a number to redact.
+const (
+	printMark = "#h"
+	// cutValue stands for a value from a version 1 file that may have been
+	// cut at the length limit; see convertArg.
+	cutValue = "[TRUNCATED]"
+)
+
+var printSuffix = regexp.MustCompile(printMark + `([0-9a-f]{12})$`)
+
+// jsonText returns s as it reads back from JSON, where each invalid byte
+// becomes U+FFFD. Cutting at a byte limit can split a character, and the key
+// must be the same before and after Save and Load.
+func jsonText(s string) string { return string([]rune(s)) }
+
+// argFeature describes one argument of a tool call.
+func (l *Learner) argFeature(e *event.Event, name string) feature {
+	prefix := e.ToolName + " " + name + "="
+	raw, redacted := e.RawArgs[name]
+	if !redacted {
+		raw = e.Args[name]
+	}
+	f := feature{kind: KindArg, key: prefix + jsonText(e.Args[name]), print: l.key.Fingerprint([]byte(prefix + jsonText(raw)))}
+	if redacted {
+		f.key += printMark + f.print
+	}
+	return f
+}
+
+// storedKey returns the key under which a behaviour is, or will be, stored.
+// Raw values are compared by fingerprint, because the redacted text can
+// differ for equal raw values: it may show text from beyond the limit.
+func (a *Agent) storedKey(f feature) string {
+	k := fkey(f.kind, f.key)
+	if f.print == "" {
+		return k
+	}
+	old, ok := a.prints[f.print]
+	switch {
+	case ok && strings.HasSuffix(old, "="+cutValue+printMark+f.print):
+		// Seen again after an upgrade: now the full key is known.
+		a.rename(old, k)
+		delete(a.prints, f.print)
+	case ok:
+		return old
+	}
+	if strings.HasSuffix(k, printMark+f.print) {
+		if a.prints == nil {
+			a.prints = map[string]string{}
+		}
+		a.prints[f.print] = k
+	}
+	return k
+}
+
+func (a *Agent) rename(from, to string) {
+	if n, ok := a.Features[from]; ok {
+		delete(a.Features, from)
+		a.Features[to] += n
+	}
+	if at, ok := a.Pending[from]; ok {
+		delete(a.Pending, from)
+		a.Pending[to] = at
+	}
+}
+
+// indexPrints rebuilds prints from the stored keys.
+func (a *Agent) indexPrints() {
+	a.prints = map[string]string{}
+	add := func(k string) {
+		if kind, key := SplitKey(k); kind == KindArg {
+			if m := printSuffix.FindStringSubmatch(key); m != nil {
+				a.prints[m[1]] = k
+			}
+		}
+	}
+	for k := range a.Features {
+		add(k)
+	}
+	for k := range a.Pending {
+		add(k)
+	}
+}
+
+// convertArgs replaces the raw argument keys of a version 1 file.
+func (l *Learner) convertArgs(a *Agent) {
+	features := make(map[string]int, len(a.Features))
+	for k, n := range a.Features {
+		features[convertArg(l.key, k)] += n
+	}
+	a.Features = features
+	if a.Pending == nil {
+		return
+	}
+	pending := make(map[string]time.Time, len(a.Pending))
+	for k, at := range a.Pending {
+		pending[convertArg(l.key, k)] = at
+	}
+	a.Pending = pending
+}
+
+// convertArg returns the current form of a version 1 feature key.
+//
+// A value at the length limit may have been cut, so half a secret can be at
+// its end that no pattern matches, and the redacted form of the full value is
+// unknown. Its text is dropped and only the fingerprint is kept; storedKey
+// restores the text when the value is seen again.
+func convertArg(key *cryptosuite.FingerprintKey, k string) string {
+	kind, raw := SplitKey(k)
+	name, val, ok := strings.Cut(raw, "=")
+	if kind != KindArg || !ok {
+		return k
+	}
+	red := cutValue
+	if len(val) < event.MaxArgLen {
+		if red = redact.Text(val); red == val {
+			return k
+		}
+		if len(red) > event.MaxArgLen { // a placeholder can be longer than the value
+			red = jsonText(red[:event.MaxArgLen])
+		}
+	}
+	return fkey(kind, name+"="+red+printMark+key.Fingerprint([]byte(raw)))
+}

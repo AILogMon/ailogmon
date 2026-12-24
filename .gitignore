@@ -1,3 +1,4 @@
 cloudwatch-checkpoint.json
 *.tmp
 .env
+*.key

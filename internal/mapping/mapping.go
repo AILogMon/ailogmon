@@ -175,7 +175,16 @@ func Span(tenantID string, _ *resourcepb.Resource, res map[string]*commonpb.AnyV
 				if e.Args == nil {
 					e.Args = map[string]string{}
 				}
-				e.Args[name] = truncate(sv, maxArgLen)
+				// Redact before cutting: the patterns do not match a secret
+				// that the limit cuts in half.
+				red, raw := truncate(redact.Text(sv), maxArgLen), truncate(sv, maxArgLen)
+				e.Args[name] = red
+				if red != raw {
+					if e.RawArgs == nil {
+						e.RawArgs = map[string]string{}
+					}
+					e.RawArgs[name] = raw
+				}
 			}
 		}
 	}
@@ -265,8 +274,7 @@ func validate(e *event.Event) {
 	}
 }
 
-// maxArgLen bounds stored argument facts: they are categories, not content.
-const maxArgLen = 64
+const maxArgLen = event.MaxArgLen
 
 func truncate(s string, n int) string {
 	if len(s) <= n {

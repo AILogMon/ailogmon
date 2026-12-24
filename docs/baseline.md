@@ -14,7 +14,7 @@ Besides checking each action against the agent's declared profile, AILogMon lear
 | Tool sequences in a session | `kb.search -> data.export_all` | `baseline_new_transition` |
 | Tool calls per session | 40 calls | `baseline_rate_spike` |
 
-Destinations are cut to scheme, host and two path segments, so a new channel or bucket is new, but a new message ID is not. Email addresses are reduced to their domain. Argument facts are categories that the agent SDK sets, such as `ailogmon.args.scope=anyone`. They are never raw argument values, and are cut to 64 characters.
+Destinations are cut to scheme, host and two path segments, so a new channel or bucket is new, but a new message ID is not. Email addresses are reduced to their domain. Argument facts are categories that the agent SDK sets, such as `ailogmon.args.scope=anyone`. They should never be raw argument values, but nothing stops an SDK from sending them, so personal data and secrets in them are redacted and the result is cut to 64 bytes. See [Redacted arguments](#redacted-arguments).
 
 A session is a spike when its tool calls exceed twice the largest learned session or the mean plus four standard deviations, whichever is higher.
 
@@ -43,7 +43,28 @@ ailogmon baseline approve -baseline-file /var/lib/ailogmon/baseline.json -tenant
 
 Stop `serve` before approving: it rewrites the file every minute. Without `-baseline-file`, baselines live in memory and are lost on restart. `-no-baseline` turns the baseline off.
 
+## Redacted arguments
+
+AILogMon replaces personal data and secrets in argument values with placeholders before it stores or prints them. The baseline still compares the original values, which it holds only in memory while it handles the event. If redaction changed a value, its key ends with a fingerprint, so two different values stay two behaviours:
+
+```
+crm.note note=[EMAIL]#h3fa9c1d2e4b7
+```
+
+Findings and `ailogmon baseline list` show this form, and `approve` takes it as `list` prints it. Quote it in the shell. A value that redaction does not change has no fingerprint.
+
+**The key file.** The fingerprint is an HMAC under a random key, because a plain hash of a phone number or NRIC can be reversed by trying every number. The key is in `<baseline-file>.key`, for example `/var/lib/ailogmon/baseline.json.key`. It is created on first use with mode 0600 and reused after that. Without `-baseline-file` the key is only in memory.
+
+- **Protect it.** Anyone who has the key and the baseline file or the findings can test guesses of the redacted values.
+- **If you lose it**, AILogMon creates a new key at the next start. Learned and pending values that were redacted no longer match, so each alerts once more when it is next seen and needs approval again. Everything else in the baseline still works. The old entries stay in the file, unused.
+- **If it is damaged or cannot be read**, AILogMon stops with an error and does not replace it. Restore it from a backup, or delete it to accept a new key.
+- Run `ailogmon baseline` as the same user as `serve`, because either can create the files.
+
+**Upgrading.** Baseline files from older versions hold values as they arrived. They are converted when loaded, and the raw values are gone from the file after the next save (within a minute for `serve`). Learned and pending behaviours are kept and do not alert again. Older versions cut values at 64 bytes, possibly through a secret, so a value of that length is shown as `[TRUNCATED]#h...` until it is seen again. Backups of the old file still hold raw values: delete them when you no longer need them. Older versions of AILogMon cannot read the new file, so keep a backup until you are sure that you will not go back.
+
 ## Limits in this version
+
+- Redaction is pattern based, so it can miss personal data such as names. Send categories, not content.
 
 - One baseline per agent, across its versions.
 - No seasonality: a month-end spike is a spike unless a past month end is in the baseline.
