@@ -53,7 +53,7 @@ crm.note note=[EMAIL]#h3fa9c1d2e4b7
 
 Findings and `ailogmon baseline list` show this form, and `approve` takes it as `list` prints it. Quote it in the shell. A value that redaction does not change has no fingerprint.
 
-**The key file.** The fingerprint is an HMAC under a random key, because a plain hash of a phone number or NRIC can be reversed by trying every number. The key is in `<baseline-file>.key`, for example `/var/lib/ailogmon/baseline.json.key`. It is created on first use with mode 0600 and reused after that. Without `-baseline-file` the key is only in memory.
+**The key file.** The fingerprint is an HMAC under a random key, because a plain hash of a phone number or NRIC can be reversed by trying every number. The key is in `<baseline-file>.key`, for example `/var/lib/ailogmon/baseline.json.key`. It is created on first use with mode 0600 and reused after that. It can be a symbolic link only to a file in the same directory or below it, by a relative path; AILogMon refuses any other link. Without `-baseline-file` the key is only in memory.
 
 - **Protect it.** Anyone who has the key and the baseline file or the findings can test guesses of the redacted values.
 - **If you lose it**, AILogMon creates a new key at the next start. Learned and pending values that were redacted no longer match, so each alerts once more when it is next seen and needs approval again. Everything else in the baseline still works. The old entries stay in the file, unused.

@@ -73,6 +73,51 @@ func TestKeyFileModeIsTightened(t *testing.T) {
 	}
 }
 
+// A link may point inside the state directory, as in Kubernetes volumes, but
+// not out of it: the target's mode would be changed and its content read.
+func TestKeyFileLink(t *testing.T) {
+	for name, tc := range map[string]struct {
+		target string // relative to the state directory
+		ok     bool
+	}{
+		"inside":  {"real.key", true},
+		"outside": {filepath.Join("..", "other.key"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, tc.target)
+			content := cryptosuite.NewFingerprintKey().Encode() + "\n"
+			if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(target, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "baseline.json")
+			if err := os.Symlink(tc.target, path+".key"); err != nil {
+				t.Skip("no symbolic links here:", err)
+			}
+			err := New(nil).Load(path)
+			if (err == nil) != tc.ok {
+				t.Fatalf("load: %v, want ok %v", err, tc.ok)
+			}
+			want := os.FileMode(0o644) // a refused target is left alone
+			if tc.ok {
+				want = 0o600
+			}
+			if m := mode(t, target); m != want {
+				t.Errorf("target mode %o, want %o", m, want)
+			}
+			if got, _ := os.ReadFile(target); string(got) != content {
+				t.Error("target was changed")
+			}
+		})
+	}
+}
+
 func TestBadKeyFileIsAnError(t *testing.T) {
 	for name, content := range map[string]string{"empty": "", "text": "not a key\n", "cut": cryptosuite.NewFingerprintKey().Encode()[:40]} {
 		t.Run(name, func(t *testing.T) {

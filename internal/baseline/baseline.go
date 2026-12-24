@@ -496,6 +496,10 @@ type file struct {
 	Agents  []Agent `json:"agents"`
 }
 
+// makeStateDir creates the folder that holds a state file. Other users have
+// no access to it.
+func makeStateDir(file string) error { return os.MkdirAll(filepath.Dir(file), 0o750) }
+
 // Save writes every baseline to path atomically. The key that its
 // fingerprints need is kept in the key file next to it.
 func (l *Learner) Save(path string) error {
@@ -514,7 +518,7 @@ func (l *Learner) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := makeStateDir(path); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"

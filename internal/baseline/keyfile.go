@@ -15,6 +15,7 @@ package baseline
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -26,17 +27,32 @@ func keyPath(baselineFile string) string { return baselineFile + ".key" }
 
 // readKey reads a key file and makes it private to its owner.
 func readKey(path string) (*cryptosuite.FingerprintKey, error) {
-	fi, err := os.Stat(path)
+	// [SECURE]: the file is opened once, and only inside its directory. The
+	// mode check, the mode change and the read all use that handle, so the
+	// file cannot be swapped between them or be a link to somewhere else.
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		// A restored backup or a volume mount can loosen the mode.
-		if err := os.Chmod(path, 0o600); err != nil {
+	defer root.Close()
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, fmt.Errorf("open baseline key file %s: %w", path, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if m := fi.Mode().Perm(); m&0o077 != 0 {
+		// A restored backup or a volume mount can loosen the mode. Bits are
+		// only removed: Windows cannot make a file writable through a handle
+		// that was opened for reading.
+		if err := f.Chmod(m & 0o600); err != nil {
 			return nil, fmt.Errorf("baseline key file is open to other users: %w", err)
 		}
 	}
-	b, err := os.ReadFile(path)
+	b, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +72,7 @@ func ensureKey(path string, k *cryptosuite.FingerprintKey) (*cryptosuite.Fingerp
 		return got, err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := makeStateDir(path); err != nil {
 		return nil, err
 	}
 	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp") // mode 0600
