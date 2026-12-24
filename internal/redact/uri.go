@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	// MaxURI is the longest result of URI, in bytes, and all that it looks at.
+	// MaxURI is how much of a URI is looked at, in bytes. It is also the longest
+	// result, except that a mailto URI can grow by its placeholders.
 	MaxURI = 8 << 10
 	// maxDecode is how many layers of percent-encoding are looked through.
 	maxDecode = 3
@@ -37,7 +38,13 @@ const (
 // it does not redact stays as it is, byte for byte, except that a URI longer
 // than MaxURI is cut and ends with "[TRUNCATED]". The result must not be used
 // for decisions: it can name another destination than the original.
+//
+// A mailto URI is rebuilt instead, so that every recipient's host stays and
+// nothing else does; see redactMailto.
 func URI(s string) string {
+	if isMailto(s) {
+		return redactMailto(s)
+	}
 	s = cutURI(s)
 	for range maxPasses {
 		// One replacement can uncover another, or make the text too long, so
@@ -69,22 +76,17 @@ func cutURI(s string) string {
 }
 
 func uriPass(s string) string {
-	// [SECURE]: the "@" that marks a user name or password, or the end of a
-	// quoted name, may be in the part that was cut off. So take them as present.
+	// [SECURE]: the "@" that marks a user name or password may be in the part
+	// that was cut off. So take it as present.
 	s, cut := strings.CutSuffix(s, truncated)
 	if cut {
-		s += `"@`
+		s += "@"
 	}
 
 	// Addresses are looked for in the most decoded text. In any other, an
 	// encoded separator looks like a part of the user name, and the domain
 	// before it would be lost.
 	v := decodeAll(s)
-	mailto := mailtoStart.MatchString(v.text)
-	if mailto {
-		s = v.apply(s, findRecipients(v.text))
-		v = decodeAll(s)
-	}
 	s = v.apply(s, v.findEmails())
 
 	for depth := 0; depth <= maxDecode; depth++ {
@@ -94,9 +96,6 @@ func uriPass(s string) string {
 		}
 		for _, find := range uriFinders {
 			if edits := find(v.text); len(edits) > 0 {
-				if mailto {
-					keepDomains(v.text, edits)
-				}
 				s = v.apply(s, edits)
 				if v, ok = viewOf(s, depth); !ok {
 					break
@@ -106,21 +105,9 @@ func uriPass(s string) string {
 	}
 
 	if cut {
-		s = strings.TrimSuffix(strings.TrimSuffix(s, "@"), `"`) + truncated
+		s = strings.TrimSuffix(s, "@") + truncated
 	}
 	return s
-}
-
-var anyAt = regexp.MustCompile(`@|%(?:25)*40`)
-
-// keepDomains ends each edit at the first "@", because in a mailto URI every
-// "@" can be followed by a destination.
-func keepDomains(s string, edits []edit) {
-	for i, e := range edits {
-		if m := anyAt.FindStringIndex(s[e.from:e.to]); m != nil {
-			edits[i].to = e.from + m[0]
-		}
-	}
 }
 
 // view is a text after some rounds of percent-decoding.
@@ -225,6 +212,9 @@ var uriFinders = func() []func(string) []edit {
 	out := []func(string) []edit{findUserinfo, findParams, findSlackHook}
 	for _, r := range rules {
 		out = append(out, func(s string) []edit {
+			if !r.canMatch(s) {
+				return nil
+			}
 			var out []edit
 			for _, m := range r.re.FindAllStringIndex(s, -1) {
 				out = append(out, edit{m[0], m[1], r.with})
@@ -234,40 +224,6 @@ var uriFinders = func() []func(string) []edit {
 	}
 	return out
 }()
-
-var (
-	// The same leading space that strings.TrimSpace removes.
-	mailtoStart = regexp.MustCompile(`(?i)^[\s\v\x{85}\pZ]*mailto:`)
-	// Everything before the "@" of a recipient: also names, quoted text and
-	// addresses at a host without a dot, which findEmails misses. The host is
-	// part of the match, so that the next match cannot start in it.
-	pathRecipient  = regexp.MustCompile(`(?:"[^"@]*"|[^@,;])*@` + recipientHost)
-	queryRecipient = regexp.MustCompile(`(?:"[^"@]*"|[^@,;?&#=])*@` + recipientHost)
-)
-
-const recipientHost = `\s*[^\s"@,;:?&#=()<>]*`
-
-// findRecipients finds the user part of every address in a mailto URI.
-func findRecipients(s string) []edit {
-	m := mailtoStart.FindStringIndex(s)
-	if m == nil {
-		return nil
-	}
-	query := queryStart(s)
-	var out []edit
-	for _, part := range []struct {
-		from, to int
-		re       *regexp.Regexp
-	}{{m[1], query, pathRecipient}, {query, len(s), queryRecipient}} {
-		for _, a := range part.re.FindAllStringIndex(s[part.from:part.to], -1) {
-			from, to := part.from+a[0], part.from+a[1]
-			if at := from + strings.LastIndexByte(s[from:to], '@'); at > from {
-				out = append(out, edit{from, at, "[USER]"})
-			}
-		}
-	}
-	return out
-}
 
 // emailHost has no \b at its end, unlike email: what follows can be encoded.
 var emailHost = regexp.MustCompile(`(?i)@[A-Z0-9.-]+\.[A-Z]{2,}`)
@@ -296,13 +252,6 @@ func emailByte(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c >= 0x80 || strings.IndexByte("._%+-", c) >= 0
 }
 
-func queryStart(s string) int {
-	if i := strings.IndexByte(s, '?'); i >= 0 {
-		return i
-	}
-	return len(s)
-}
-
 // authorityStart also accepts a missing or an extra slash at the start of the
 // text, and a URL inside a URL. Browsers read "\" as "/", so the host ends there,
 // but other clients take what follows for userinfo.
@@ -310,7 +259,6 @@ var authorityStart = regexp.MustCompile(`^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:/*|//+)|
 
 // findUserinfo finds "user:password" or a lone token before "@host".
 func findUserinfo(s string) []edit {
-	mailto := mailtoStart.MatchString(s)
 	lastAt := strings.LastIndexByte(s, '@')
 	var out []edit
 	done := 0
@@ -319,7 +267,7 @@ func findUserinfo(s string) []edit {
 		if from > lastAt {
 			break // also keeps the search for "@" below linear
 		}
-		if from < done || (mailto && m[0] == 0) {
+		if from < done {
 			continue
 		}
 		end := `/?#\`
@@ -364,12 +312,8 @@ var (
 // findParams finds the values of credential parameters. A name can follow any
 // separator, so that nested URLs and "#/route?token=" are covered.
 func findParams(s string) []edit {
-	i := 0
-	if mailtoStart.MatchString(s) {
-		i = queryStart(s) // ";" separates recipients before that
-	}
 	var out []edit
-	for i < len(s) {
+	for i := 0; i < len(s); {
 		sep := strings.IndexAny(s[i:], "?&#;")
 		if sep < 0 {
 			break

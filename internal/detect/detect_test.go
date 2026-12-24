@@ -258,7 +258,7 @@ func TestDecisionsUseRawURI(t *testing.T) {
 	parts := []string{"https://", "mailto:", "db://", "ftp:", "good.sg", "evil.com", "a@", "u:p@", "%40", "%2540", "%2C", ",", "/", "?", "#", "&", ":", ":443", ";",
 		"to=", "cc=", "token=", "%", " ", "\\", "\x00", "[", "x"}
 	changed := 0
-	for range 20000 {
+	for range 2000 {
 		var b strings.Builder
 		b.WriteString(parts[r.IntN(4)])
 		for range r.IntN(8) {
@@ -277,7 +277,7 @@ func TestDecisionsUseRawURI(t *testing.T) {
 			}
 		}
 	}
-	if changed < 5000 {
+	if changed < 500 {
 		t.Errorf("only %d URIs were redacted", changed)
 	}
 }

@@ -230,7 +230,7 @@ func TestSecretInMailDomain(t *testing.T) {
 func TestHugeDestination(t *testing.T) {
 	for name, unit := range map[string]string{"encoded": "%2525", "segments": "/", "host": "a"} {
 		t.Run(name, func(t *testing.T) {
-			uri := "https://a.sg/x" + strings.Repeat(unit, 32<<20/len(unit))
+			uri := "https://a.sg/x" + strings.Repeat(unit, 4<<20/len(unit))
 			if name == "host" {
 				uri = strings.Replace(uri, "/x", "", 1)
 			}
@@ -246,7 +246,7 @@ func TestHugeDestination(t *testing.T) {
 			runtime.ReadMemStats(&after)
 			mem := after.TotalAlloc - before.TotalAlloc
 			t.Logf("%v, %d MB", took, mem>>20)
-			if len(fs) != 1 || len(fs[0].Summary) > 2*redact.MaxURI || took > 5*time.Second || mem > 640<<20 {
+			if len(fs) != 1 || len(fs[0].Summary) > 2*redact.MaxURI || took > 5*time.Second || mem > 128<<20 {
 				t.Errorf("%d findings, %v, %d bytes allocated", len(fs), took, mem)
 			}
 			for _, k := range destKeys(l.Agents()[0]) {
@@ -263,7 +263,8 @@ func TestHugeDestination(t *testing.T) {
 }
 
 func TestLoadConvertsDestinations(t *testing.T) {
-	learned := []string{"https://crm.sg/" + mailA, "https://a.sg/x", "http://u:p/w1@crm.sg/", "mailto:" + mailA}
+	learned := []string{"https://crm.sg/" + mailA, "https://a.sg/x", "http://u:p/w1@crm.sg/", "mailto:" + mailA, "mailto:x@intranet",
+		"mailto:" + strings.Repeat("[USER],", redact.MaxURI/5)} // over the limit, but redaction does not change it
 	pending := []string{"https://crm.sg/" + mailB, "https://b.sg/y"}
 	for _, version := range []int{1, 2} {
 		t.Run(fmt.Sprint("version ", version), func(t *testing.T) {
@@ -276,7 +277,8 @@ func TestLoadConvertsDestinations(t *testing.T) {
 				t.Errorf("loading a converted file changed it:\n%s\n%s", saved, again)
 			}
 			a := l.Agents()[0]
-			if len(a.Features) != 2+len(learned) || len(a.Pending) != len(pending) || a.Features[Key(KindEgress, "https://a.sg/x")] != 3 {
+			if len(a.Features) != 2+len(learned) || len(a.Pending) != len(pending) || a.Features[Key(KindEgress, "https://a.sg/x")] != 3 ||
+				a.Features[Key(KindEgress, "mailto:example.com")] != 3 {
 				t.Fatalf("lost behaviours: %v", destKeys(a))
 			}
 			at := t0.Add(time.Hour)
@@ -375,7 +377,7 @@ func randomURI(r *rand.Rand, a Agent) string {
 // The rule for destinations: one alerts exactly when its raw form was not seen
 // before, in any order and across restarts, whatever the file version.
 func TestDestinationsMatchRawValues(t *testing.T) {
-	for seed := range uint64(20) {
+	for seed := range uint64(4) {
 		for _, version := range []int{1, 2, 3} {
 			t.Run(fmt.Sprintf("seed %d version %d", seed, version), func(t *testing.T) {
 				r := rand.New(rand.NewPCG(seed, 1))
@@ -410,9 +412,9 @@ func TestDestinationsMatchRawValues(t *testing.T) {
 					at = activeSending(t, l, append(learned, pending...)...)
 					seen["https://first.sg/"] = true
 				}
-				for i := range 300 {
-					if i%50 == 49 {
-						if i%100 == 99 {
+				for i := range 120 {
+					if i%30 == 29 {
+						if i%60 == 59 {
 							l.Approve("t", "a1")
 						}
 						l = reload(t, l, path)

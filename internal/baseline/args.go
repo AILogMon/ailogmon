@@ -228,7 +228,7 @@ func (l *Learner) convertArg(a *Agent, k string) string {
 // UTF-8, the destination alerts once more, as it did in older versions.
 func (l *Learner) convertDestination(a *Agent, raw string) string {
 	red := redact.URI(raw)
-	if red == raw && !printSuffix.MatchString(raw) {
+	if red == raw && len(raw) <= redact.MaxURI && !printSuffix.MatchString(raw) {
 		return fkey(KindEgress, raw)
 	}
 	return fkey(KindEgress, jsonText(red)+printMark+fingerprint(l.key, a.TenantID, a.AgentID, KindEgress, raw))
