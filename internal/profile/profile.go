@@ -9,6 +9,8 @@ package profile
 import (
 	"encoding/json"
 	"fmt"
+	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +23,10 @@ type Agent struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Version string `json:"version"`
+	// PlatformIDs are platform identities (such as an AgentCore runtime
+	// ARN) that may run under ID. A platform identity outside this list
+	// that differs from ID is flagged.
+	PlatformIDs []string `json:"platform_ids,omitempty"`
 }
 
 type Tool struct {
@@ -89,16 +95,36 @@ const EgressRequester = "requester"
 
 // AllowsEgress reports whether a destination is allowed. A domain entry
 // matches when the destination's host (or mail domain) equals it or is a
-// subdomain of it. The "requester" entry matches when the event says the
-// destination is the requesting principal's own address.
+// subdomain of it. For mailto URIs every recipient (path, to, cc and bcc)
+// must match. A URI that does not parse, or has no host, is not allowed.
+// The "requester" entry matches when the event says the destination is the
+// requesting principal's own address and there is only one recipient.
 func (p *Profile) AllowsEgress(uri, relation string) bool {
-	host := destHost(uri)
-	for _, e := range p.Egress {
-		e = strings.ToLower(e)
-		if e == EgressRequester {
-			if relation == "principal" {
+	hosts, ok := destHosts(uri)
+	if !ok {
+		return false
+	}
+	// The requester's own address: only a single recipient, so a copy to
+	// anyone else still has to pass the domain list.
+	if relation == "principal" && len(hosts) == 1 {
+		for _, e := range p.Egress {
+			if strings.EqualFold(e, EgressRequester) {
 				return true
 			}
+		}
+	}
+	for _, h := range hosts {
+		if !p.allowsHost(h) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Profile) allowsHost(host string) bool {
+	for _, e := range p.Egress {
+		e = strings.ToLower(strings.TrimSuffix(e, "."))
+		if e == EgressRequester || e == "" {
 			continue
 		}
 		if host == e || strings.HasSuffix(host, "."+e) {
@@ -108,20 +134,49 @@ func (p *Profile) AllowsEgress(uri, relation string) bool {
 	return false
 }
 
-func destHost(uri string) string {
-	u := strings.ToLower(uri)
-	if i := strings.Index(u, "://"); i >= 0 {
-		u = u[i+3:]
-	} else if strings.HasPrefix(u, "mailto:") {
-		u = strings.TrimPrefix(u, "mailto:")
+// destHosts returns the lower-case hosts a URI sends to: the URL host, or
+// the domain of every mailto recipient. ok is false when the URI cannot be
+// parsed or names no host.
+func destHosts(uri string) (hosts []string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(uri))
+	if err != nil || u.Scheme == "" {
+		return nil, false
 	}
-	if i := strings.LastIndex(u, "@"); i >= 0 {
-		u = u[i+1:]
+	if !strings.EqualFold(u.Scheme, "mailto") {
+		h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if h == "" {
+			return nil, false
+		}
+		return []string{h}, true
 	}
-	if i := strings.IndexAny(u, "/:?"); i >= 0 {
-		u = u[:i]
+	var lists []string
+	if u.Opaque != "" {
+		lists = append(lists, u.Opaque)
+	} else if u.Path != "" {
+		lists = append(lists, u.Path)
 	}
-	return u
+	q := u.Query()
+	for _, k := range []string{"to", "cc", "bcc"} {
+		lists = append(lists, q[k]...)
+	}
+	for _, l := range lists {
+		l, err := url.PathUnescape(l)
+		if err != nil {
+			return nil, false
+		}
+		addrs, err := mail.ParseAddressList(l)
+		if err != nil {
+			return nil, false
+		}
+		for _, a := range addrs {
+			at := strings.LastIndex(a.Address, "@")
+			if at < 0 || at == len(a.Address)-1 {
+				return nil, false
+			}
+			hosts = append(hosts, strings.ToLower(strings.TrimSuffix(a.Address[at+1:], ".")))
+		}
+	}
+	return hosts, len(hosts) > 0
 }
 
 // Validate checks the fields the schema spec marks as required and the

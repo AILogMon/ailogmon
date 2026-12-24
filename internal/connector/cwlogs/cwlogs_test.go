@@ -148,3 +148,26 @@ func TestCheckpointLogGroupMismatch(t *testing.T) {
 		t.Fatal("want mismatch error")
 	}
 }
+
+// Post-merge review of PR 3: a batch the pipeline keeps refusing must not
+// stop the puller for good.
+func TestPersistentFailureIsSkipped(t *testing.T) {
+	f := &fakeLogs{}
+	f.add("e1", 990_000, agentSpan(1))
+	var logged int
+	p := &Poller{Client: f, LogGroup: DefaultLogGroup, Lookback: time.Minute, MaxRetries: 2,
+		Now:     func() time.Time { return time.UnixMilli(1_000_000) },
+		Logf:    func(string, ...any) { logged++ },
+		Deliver: func([]*tracepb.ResourceSpans) error { return errors.New("refused") }}
+	if _, err := p.Poll(context.Background()); err == nil {
+		t.Fatal("first failure should be retried")
+	}
+	st, err := p.Poll(context.Background())
+	if err != nil || st.Dropped != 1 || logged != 1 {
+		t.Fatalf("second failure: %+v %v logged=%d", st, err, logged)
+	}
+	f.add("e2", 995_000, agentSpan(2))
+	if st, _ := p.Poll(context.Background()); st.New != 1 {
+		t.Fatalf("puller stuck: %+v", st)
+	}
+}

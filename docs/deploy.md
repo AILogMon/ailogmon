@@ -70,7 +70,7 @@ On ECS or EKS, give the task an IAM role with only `logs:FilterLogEvents` on the
 ## Operations
 
 - **State**: back up `/var/lib/ailogmon`. Losing the baseline file restarts learning; losing the CloudWatch checkpoint replays `-cloudwatch-lookback`.
-- **Sessions**: a session with no events for 15 minutes (`-session-idle`) is closed and anchored in its agent's chain. On shutdown every open session is anchored.
+- **Sessions**: a session with no events for 15 minutes (`-session-idle`) is closed and anchored in its agent's chain. On shutdown every open session is anchored. A late event within 24 hours continues the session's chain in a new segment, anchored on its own. Events resent by an exporter are recognised by event ID and recorded once. Events without a session ID are chained per trace.
 - **Profiles** are read at start; restart to load new ones.
 - **Baseline approvals**: stop the server, then use `ailogmon baseline list|approve` (see [baseline.md](baseline.md)).
 - **One tenant per process** in this version: the API key maps to `-tenant`.
