@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,21 @@ func TestURI(t *testing.T) {
 		{"mailto quoted name", `mailto:"Lim, Wei" <wei!lim@acme.sg>`, `mailto:[USER]@acme.sg>`},
 		{"mailto semicolon", "mailto:a;token=b@acme.sg", "mailto:a;[USER]@acme.sg"},
 		{"mailto encoded at", "mailto:wei.lim%40example.com", "mailto:[USER]%40example.com"},
+		{"mailto encoded recipients", "mailto:a%40evil.com%2Cb@good.sg", "mailto:[USER]%40evil.com%2C[USER]@good.sg"},
+		{"mailto encoded comma", "mailto:a@evil.com%2Cb@good.sg", "mailto:[USER]@evil.com%2C[USER]@good.sg"},
+		{"mailto encoded bcc", "mailto:x@good.sg?bcc=a%2540evil.com%252Cb@good.sg", "mailto:[USER]@good.sg?bcc=[USER]%2540evil.com%252C[USER]@good.sg"},
+		{"mailto encoded quoted name", "mailto:%22Lim%2C%20Wei%22%20%3Cwei@acme.sg%3E", "mailto:[USER]@acme.sg%3E"},
+		{"mailto comment", "mailto:a@evil.com (c@d),b@good.sg", "mailto:[USER]@evil.com[USER]@d),[USER]@good.sg"},
+		{"mailto parameter in a name", "mailto:%3Ftoken=b@evil.com", "mailto:%3Ftoken=[SECRET]@evil.com"},
+		{"encoded recipients in a query", "https://relay.sg/send?to=a%40evil.com%2Cb@good.sg", "https://relay.sg/send?to=[USER]%40evil.com%2C[USER]@good.sg"},
+		{"separator encoded in parts", "https://relay.sg/send?to=a%25%34%30evil.com%25%32%43b@good.sg", "https://relay.sg/send?to=[USER]%25%34%30evil.com%25%32%43[USER]@good.sg"},
+		{"encoded separator before at", "https://a.sg/?to=a%40evil.com%2C@good.sg", "https://a.sg/?to=[USER]%40evil.com%2C[USER]@good.sg"},
+		{"encoded space in a name", "https://a.sg/?to=John%20Lim@acme.sg", "https://a.sg/?to=[USER]@acme.sg"},
+
+		{"backslash ends the host", "https://evil.com\\wei:" + v + "@good.sg/", "https://evil.com\\[USER]@good.sg/"},
+		{"backslash after userinfo", "https://wei:" + v + "@evil.com\\@good.sg/", "https://[USER]@evil.com\\@good.sg/"},
+		{"backslash in password", "https://wei:" + v + "\\x@good.sg/", "https://[USER]@good.sg/"},
+		{"backslashes for slashes", "https:\\\\wei:" + v + "@acme.sg", "https:\\\\[USER]@acme.sg"},
 
 		{"user and password", "https://wei:" + v + "@acme.sg/x", "https://[USER]@acme.sg/x"},
 		{"lone token", "https://" + v + "@acme.sg/x", "https://[USER]@acme.sg/x"},
@@ -111,6 +127,7 @@ func TestURIUnchanged(t *testing.T) {
 		"", "queue-name", "db://queue/claims", "https://Slack.com/archives/C1/p123", "s3://bucket/a%2Fb/%E8%AF%AD/c",
 		"https://a.sg:8443/@channel/x?page=2&keyboard=us#top", "https://[::1]:80/a@b", "https://a.sg/?q=%zz%&x=%4",
 		"https://a.sg/100%/\xff\xfe", "mailto:", "mailto:acme.sg", "arn:aws:s3:::bucket/key", "tel:995", "https://a.sg/?a=b;c=d&&==",
+		"https://evil.com\\@good.sg/", "https://a.sg/" + strings.Repeat("a/", (MaxURI-13)/2),
 	} {
 		if got := URI(s); got != s {
 			t.Errorf("URI(%q) = %q", s, got)
@@ -125,6 +142,9 @@ func checkURI(t *testing.T, s string) {
 	if again := URI(got); again != got {
 		t.Errorf("URI(%q) is not idempotent: %q, then %q", s, got, again)
 	}
+	if len(got) > MaxURI {
+		t.Errorf("URI(%.99q) has %d bytes", s, len(got))
+	}
 	if (got == "") != (s == "") {
 		t.Errorf("URI(%q) = %q", s, got)
 	}
@@ -136,7 +156,7 @@ func checkURI(t *testing.T, s string) {
 
 func FuzzURI(f *testing.F) {
 	for _, s := range []string{
-		"https://a:b@c.sg/x?token=d#sig=e", "mailto:a%40b.sg,c@d.sg?cc=e@f.sg", "a@b.co@c.co@d.co", "%25%34%30", "https://h:x/@",
+		"https://a:b@c.sg/x?token=d#sig=e", "mailto:a%40b.sg,c@d.sg?cc=e@f.sg", "a@b.co@c.co@d.co", "%25%34%30", "https://h:x/@", "https://a\\b:c@d.sg", "mailto:a@b.sg%2Cc@d.sg[TRUNCATED]",
 		"AKIA" + strings.Repeat("A1", 8) + uriToken,
 	} {
 		f.Add(s)
@@ -149,14 +169,18 @@ func FuzzURI(f *testing.F) {
 func TestURIRandom(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	pick := func(s ...string) string { return s[r.IntN(len(s))] }
-	parts := []string{"https://", "mailto:", "//", "/", "?", "&", "#", ";", "=", "@", ":", ",", "%", "%2", "%40", "%2540", "%3A%2F%2F", "\"", " ", "\xff", "语",
+	parts := []string{"https://", "mailto:", "//", "/", "?", "&", "#", ";", "=", "@", ":", ",", "%", "%2", "%40", "%2540", "%3A%2F%2F", "\"", " ", "\xff", "语", "\\", "%2C", "%5C", "[TRUNCATED]",
 		"a.sg", "token", "sig=", "to=", "wei", "80", "12345678", "4111-", uriMail, "AKIA" + strings.Repeat("A1", 8), uriToken, "[USER]", "[SECRET]"}
-	for range 20000 {
+	for n := range 20000 {
 		var b strings.Builder
 		for range r.IntN(10) {
 			b.WriteString(pick(parts...))
 		}
 		checkURI(t, b.String())
+		if n%500 == 0 { // near the limit, also when it is only the result that is too long
+			fill := pick("a,", "x", "a@b.co/", "a@b.co,")
+			checkURI(t, pick("", "mailto:", "https://a.sg/")+strings.Repeat(fill, (MaxURI-r.IntN(40))/len(fill))+b.String())
+		}
 	}
 	for range 5000 {
 		v := uriValue
@@ -176,22 +200,91 @@ func TestURIRandom(t *testing.T) {
 	}
 }
 
-// Ten times the input may take about ten times as long, not a hundred times.
+// Wherever a long URI is cut, no part of a secret is left, although what shows
+// that it is one, such as the "@", is cut off.
+func TestURICut(t *testing.T) {
+	// The parts of each secret are separated by what a cut can follow.
+	secret := "QQ1/QQ2,QQ3%2FQQ4;QQ5&QQ6?QQ7#QQ8"
+	for _, c := range []struct{ head, unit, tail string }{
+		{"https://a.sg/?u=", "x/", "http://wei:" + secret + "@b.sg/"},
+		{"https://a.sg/?u=", "x/", "http%3A%2F%2Fwei%3AQQ1%2FQQ2%252FQQ3%40b.sg"},
+		{"https://a.sg/", "x/", "QQ1.QQ2-QQ3@b.sg"},
+		{"https://a.sg/", "x/", "4111 1111 1111 1111"},
+		{"https://a.sg/", "x/", uriToken},
+		{"https://a.sg/", "x/", "?token=QQ1/QQ2,QQ3%2FQQ4;QQ5"},
+		{"https://a.sg/", "x/", "?n=1&%2574oken=QQ1/QQ2,QQ3%2FQQ4;QQ5"},
+		{"mailto:", "x@a.sg,", `"QQ1, QQ2; QQ3/QQ4" <QQ5@b.sg>`},
+		{"mailto:", "x@a.sg,", "%22QQ1%2C%20QQ2%3B QQ3%22 <QQ5@b.sg>"},
+		{"mailto:", "x@a.sg,", "QQ1/QQ2&QQ3@b.sg"},
+	} {
+		for pad := MaxURI - len(c.head) - len(c.tail) - 20; pad < MaxURI; pad += 3 {
+			fill := strings.Repeat(c.unit, pad/len(c.unit))
+			in := c.head + strings.Repeat("y", pad-len(fill)) + "/" + fill + c.tail + strings.Repeat("/z", MaxURI)
+			if strings.HasPrefix(in, "mailto:") {
+				in = c.head + strings.Repeat("y", pad-len(fill)) + "@a.sg," + fill + c.tail + strings.Repeat("/z", MaxURI)
+			}
+			got := URI(in)
+			for _, part := range []string{"QQ", "4111", "github"} {
+				if i := strings.Index(got, part); i >= 0 {
+					t.Fatalf("%q at %d: %q is left", c.tail, pad, got[i:])
+				}
+			}
+			if !strings.HasPrefix(got, c.head) || !strings.HasSuffix(got, "[TRUNCATED]") || len(got) > MaxURI || pad%5 == 0 && URI(got) != got {
+				t.Fatalf("%q at %d: %d bytes, %.40q...", c.tail, pad, len(got), got)
+			}
+		}
+	}
+	long := strings.Repeat("x", MaxURI+1)
+	for in, want := range map[string]string{
+		long:                              "[TRUNCATED]",
+		"https://a.sg/" + long:            "https://a.sg/[TRUNCATED]",
+		"https://a.sg/?n=1&token=" + long: "https://a.sg/?n=1&[TRUNCATED]",
+		"https://wei:" + long + "@a.sg/":  "https://[USER][TRUNCATED]",
+		"https://wei:p/" + long + "@a.sg": "https://[USER][TRUNCATED]",
+	} {
+		if got := URI(in); got != want {
+			t.Errorf("URI(%.40q...) = %.99q, want %q", in, got, want)
+		}
+	}
+}
+
+var linearUnits = []string{"%2525", "://a:b/", "://a@", "?token=", "a@b.co@", "\"@", "%40", "&%74oken=x", "hooks.slack" + ".com/services/", "mailto:a,", "\\a:b", "a@b.co,", "%2C@a.co"}
+
+// Eight times the input may take about eight times as long, not 64 times.
 func TestURILinear(t *testing.T) {
-	for _, unit := range []string{"%2525", "://a:b/", "://a@", "?token=", "a@b.co@", "\"@", "%40", "&%74oken=x", "hooks.slack" + ".com/services/", "mailto:a,"} {
+	for _, unit := range linearUnits {
 		cost := func(n int) time.Duration {
 			s, best := strings.Repeat(unit, n/len(unit)), time.Hour
-			for range 3 {
+			for range 5 {
 				start := time.Now()
 				URI(s)
 				best = min(best, time.Since(start))
 			}
 			return best
 		}
-		small, large := cost(10_000), cost(100_000)
+		small, large := cost(MaxURI/8), cost(MaxURI)
 		t.Logf("%-28q %v %v", unit, small, large)
-		if large > 50*small {
-			t.Errorf("%q: %v for 10 kB but %v for 100 kB", unit, small, large)
+		if large > 40*small {
+			t.Errorf("%q: %v for %d bytes but %v for %d", unit, small, MaxURI/8, large, MaxURI)
+		}
+	}
+}
+
+// The work does not grow with a URI that is over the limit. It takes about 20 ms
+// and 2 MB; the margins are for the race detector and busy machines.
+func TestURIHuge(t *testing.T) {
+	for _, unit := range linearUnits {
+		s := "https://a.sg/" + strings.Repeat(unit, 32<<20/len(unit))
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		got := URI(s)
+		took := time.Since(start)
+		runtime.ReadMemStats(&after)
+		mem := after.TotalAlloc - before.TotalAlloc
+		t.Logf("%-28q %v, %d kB", unit, took, mem>>10)
+		if took > 5*time.Second || mem > 256<<20 || len(got) > MaxURI {
+			t.Errorf("%q: %v, %d bytes allocated, %d returned", unit, took, mem, len(got))
 		}
 	}
 }

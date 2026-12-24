@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/event"
@@ -71,22 +72,23 @@ func fingerprint(key *cryptosuite.FingerprintKey, tenant, agent, kind, rawKey st
 }
 
 // argFeature describes one argument of a tool call.
-func (l *Learner) argFeature(e *event.Event, name string) feature {
+func argFeature(key *cryptosuite.FingerprintKey, e *event.Event, name string) feature {
 	prefix := e.ToolName + " " + name + "="
 	raw, redacted := e.RawArgs[name]
 	if !redacted {
 		raw = e.Args[name]
 	}
-	return l.redactedFeature(e, KindArg, prefix+e.Args[name], prefix+raw, redacted)
+	return redactedFeature(key, e, KindArg, prefix+e.Args[name], prefix+raw, redacted)
 }
 
 // redactedFeature describes a behaviour whose raw key may hold what must not
 // be stored. shown is its redacted form, and redacted whether that differs.
-func (l *Learner) redactedFeature(e *event.Event, kind, shown, rawKey string, redacted bool) feature {
-	f := feature{kind: kind, key: jsonText(shown), print: fingerprint(l.key, e.TenantID, e.AgentID, kind, rawKey)}
+func redactedFeature(key *cryptosuite.FingerprintKey, e *event.Event, kind, shown, rawKey string, redacted bool) feature {
+	f := feature{kind: kind, key: jsonText(shown), print: fingerprint(key, e.TenantID, e.AgentID, kind, rawKey)}
 	// [SECURE]: an argument is already cut here, so this also sees a value that
-	// ends like a fingerprint only because of the cut.
-	if jsonText(rawKey) == rawKey && !printSuffix.MatchString(rawKey) {
+	// ends like a fingerprint only because of the cut. A destination over
+	// the limit of redact.URI is never stored as it is.
+	if (kind != KindEgress || len(rawKey) <= redact.MaxURI) && utf8.ValidString(rawKey) && !printSuffix.MatchString(rawKey) {
 		f.plain = rawKey
 	}
 	if redacted || f.plain == "" {

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -191,6 +192,74 @@ func TestSecretInHostName(t *testing.T) {
 	l = reload(t, l, path)
 	expectSend(t, l, at, "https://"+id+".evil.com/", false)
 	expectNoRaw(t, path, id)
+}
+
+// What shows that a segment holds a password can come after the two segments
+// that make up a destination.
+func TestSecretWithContextAfterTheCut(t *testing.T) {
+	for _, tail := range []string{"/w@b.sg", "/x/y/w@b.sg", "?to=w@b.sg"} {
+		path := filepath.Join(t.TempDir(), "baseline.json")
+		known := "https://a.sg/r/http:%252F%252Fwei:s3cret"
+		l := New(nil)
+		at := activeSending(t, l, known+tail)
+		expectSend(t, l, at, known+tail, false)
+		for _, f := range expectSend(t, l, at, known+"2"+tail, true) {
+			if strings.Contains(f.Summary, "s3cret") {
+				t.Errorf("summary %q", f.Summary)
+			}
+		}
+		l = reload(t, l, path)
+		expectNoRaw(t, path, "s3cret")
+		expectSend(t, l, at, known+tail, false)
+		expectSend(t, l, at, known, false) // the same destination, whatever follows
+	}
+}
+
+func TestSecretInMailDomain(t *testing.T) {
+	id := "AKIA" + strings.Repeat("Q7", 8)
+	l := New(nil)
+	at := activeSending(t, l, "mailto:a@"+id+".evil.com")
+	expectSend(t, l, at, "mailto:b@"+strings.ToLower(id)+".evil.com", false)
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	reload(t, l, path)
+	expectNoRaw(t, path, id)
+}
+
+// Destinations are compared whole, but the work on a huge one is small, and
+// little of it is kept.
+func TestHugeDestination(t *testing.T) {
+	for name, unit := range map[string]string{"encoded": "%2525", "segments": "/", "host": "a"} {
+		t.Run(name, func(t *testing.T) {
+			uri := "https://a.sg/x" + strings.Repeat(unit, 32<<20/len(unit))
+			if name == "host" {
+				uri = strings.Replace(uri, "/x", "", 1)
+			}
+			e := sendEvent(t0, uri)
+			l := New(nil)
+			at := activeSending(t, l)
+			e.End = at
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			fs := l.Observe(e, nil)
+			took := time.Since(start)
+			runtime.ReadMemStats(&after)
+			mem := after.TotalAlloc - before.TotalAlloc
+			t.Logf("%v, %d MB", took, mem>>20)
+			if len(fs) != 1 || len(fs[0].Summary) > 2*redact.MaxURI || took > 5*time.Second || mem > 640<<20 {
+				t.Errorf("%d findings, %v, %d bytes allocated", len(fs), took, mem)
+			}
+			for _, k := range destKeys(l.Agents()[0]) {
+				if len(k) > redact.MaxURI+20 {
+					t.Errorf("stored key has %d bytes", len(k))
+				}
+			}
+			expectSend(t, l, at, uri, false)
+			if name != "segments" { // one that differs only beyond the limit
+				expectSend(t, l, at, uri+"b", true)
+			}
+		})
+	}
 }
 
 func TestLoadConvertsDestinations(t *testing.T) {

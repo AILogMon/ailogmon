@@ -145,8 +145,9 @@ func SplitKey(k string) (kind, key string) {
 // never stored as it is; it must not reach a finding, because it may hold what key redacts.
 type feature struct{ kind, key, print, plain string }
 
-// features lists what an event shows about the agent's behaviour.
-func (l *Learner) features(e *event.Event, prevTool string) []feature {
+// features lists what an event shows about the agent's behaviour, except the
+// transition. It needs no lock, because the work depends on the event's size.
+func features(key *cryptosuite.FingerprintKey, e *event.Event) []feature {
 	if e.ToolName == "" {
 		return nil
 	}
@@ -164,13 +165,10 @@ func (l *Learner) features(e *event.Event, prevTool string) []feature {
 	}
 	sort.Strings(names)
 	for _, k := range names {
-		out = append(out, l.argFeature(e, k))
+		out = append(out, argFeature(key, e, k))
 	}
 	if raw, shown := destination(e); raw != "" {
-		out = append(out, l.redactedFeature(e, KindEgress, shown, raw, shown != raw))
-	}
-	if prevTool != "" {
-		out = append(out, feature{kind: KindTransition, key: prevTool + " -> " + t})
+		out = append(out, redactedFeature(key, e, KindEgress, shown, raw, shown != raw))
 	}
 	return out
 }
@@ -188,28 +186,45 @@ func destination(e *event.Event) (raw, shown string) {
 	if err != nil || u.Scheme == "" {
 		return uri, redact.URI(uri)
 	}
-	var host, path string
 	if u.Scheme == "mailto" {
 		at := strings.LastIndex(u.Opaque, "@")
 		if at < 0 {
 			raw = "mailto:" + u.Opaque
 			return raw, redact.URI(raw)
 		}
-		host = "mailto:" + u.Opaque[at+1:]
-	} else {
-		segs := strings.Split(strings.Trim(u.Path, "/"), "/")
-		if len(segs) > 2 {
-			segs = segs[:2]
-		}
-		host, path = u.Scheme+"://"+u.Host, "/"+strings.Join(segs, "/")
+		host := "mailto:" + u.Opaque[at+1:]
+		return strings.ToLower(host), redact.URI(shownHost(host))
 	}
-	raw = strings.ToLower(host) + path
+	path := strings.Trim(u.Path, "/")
+	segs := strings.SplitN(path, "/", 3)
+	segs = segs[:min(len(segs), 2)]
+	host := u.Scheme + "://" + u.Host
+	raw = strings.ToLower(host) + "/" + strings.Join(segs, "/")
+	// [SECURE]: redact before cutting, because what follows can show that a
+	// segment holds a password. After the cut, "https:", "" and the host come
+	// before the segments.
+	all := strings.Split(redact.URI(shownHost(host)+"/"+path+"/?"+u.RawQuery+"#"+u.Fragment), "/")
+	return raw, redact.URI(strings.Join(all[:min(len(all), 3+len(segs))], "/"))
+}
+
+// shownHost returns host in lower case, unless it holds something to redact.
+// [SECURE]: a key or token is not recognised in lower case. The text can then
+// differ for equal destinations; see storedKey.
+func shownHost(host string) string {
 	if redact.URI(host) != host {
-		// [SECURE]: a key or token in the host name is not recognised in lower
-		// case. The text can then differ for equal destinations; see storedKey.
-		return raw, redact.URI(host + path)
+		return host
 	}
-	return raw, redact.URI(raw)
+	return strings.ToLower(host)
+}
+
+// fingerprintKey returns the key, and creates it on first use.
+func (l *Learner) fingerprintKey() *cryptosuite.FingerprintKey {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.key == nil {
+		l.key = cryptosuite.NewFingerprintKey()
+	}
+	return l.key
 }
 
 // Observe learns from one event and returns its baseline findings. prior
@@ -230,13 +245,16 @@ func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Findi
 		at = e.ReceivedAt
 	}
 
+	var feats []feature
+	if clean {
+		// All tenants share the lock, so it is not held for this.
+		feats = features(l.fingerprintKey(), e)
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.agents == nil {
 		l.agents = map[string]*Agent{}
-	}
-	if l.key == nil {
-		l.key = cryptosuite.NewFingerprintKey()
 	}
 	ak := e.TenantID + "|" + e.AgentID
 	a := l.agents[ak]
@@ -273,8 +291,10 @@ func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Findi
 		out = append(out, l.activated(e, a)...)
 	}
 
-	feats := l.features(e, s.lastTool)
 	if e.ToolName != "" {
+		if s.lastTool != "" {
+			feats = append(feats, feature{kind: KindTransition, key: s.lastTool + " -> " + e.ToolName})
+		}
 		s.lastTool = e.ToolName
 		s.calls++
 	}
@@ -522,12 +542,7 @@ func makeStateDir(file string) error { return os.MkdirAll(filepath.Dir(file), 0o
 // Save writes every baseline to path atomically. The key that its
 // fingerprints need is kept in the key file next to it.
 func (l *Learner) Save(path string) error {
-	l.mu.Lock()
-	if l.key == nil {
-		l.key = cryptosuite.NewFingerprintKey()
-	}
-	key := l.key
-	l.mu.Unlock()
+	key := l.fingerprintKey()
 	if k, err := ensureKey(keyPath(path), key); err != nil {
 		return err
 	} else if !k.Equal(key) {
