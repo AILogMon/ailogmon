@@ -59,17 +59,23 @@ type awsSpan struct {
 }
 
 // IsAWSSpan reports whether a JSON record looks like an aws/spans span record
-// rather than an OTLP export request.
+// rather than an OTLP export request or a log record.
+//
+// Since July 2026 AgentCore writes an agent's spans and its structured logs to
+// the same log group. A log record written inside a span carries that span's
+// traceId and spanId, so the IDs alone do not make a record a span: only spans
+// have a start time.
 func IsAWSSpan(b []byte) bool {
 	var probe struct {
 		TraceID       string          `json:"traceId"`
 		SpanID        string          `json:"spanId"`
+		Start         json.RawMessage `json:"startTimeUnixNano"`
 		ResourceSpans json.RawMessage `json:"resourceSpans"`
 	}
 	if json.Unmarshal(b, &probe) != nil {
 		return false
 	}
-	return probe.TraceID != "" && probe.SpanID != "" && probe.ResourceSpans == nil
+	return probe.TraceID != "" && probe.SpanID != "" && probe.Start != nil && probe.ResourceSpans == nil
 }
 
 // AWSSpan is one decoded aws/spans record.

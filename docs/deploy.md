@@ -61,15 +61,16 @@ docker run -d --name ailogmon \
   ghcr.io/ailogmon/ailogmon:0.1.0 serve -http "" -grpc "" \
     -profiles /etc/ailogmon/profiles -tenant acme \
     -baseline-file /var/lib/ailogmon/baseline.json \
+    -cloudwatch-log-group /aws/bedrock-agentcore/runtimes/claims_triage-AbCdEf1234-DEFAULT \
     -cloudwatch-log-group aws/spans \
     -cloudwatch-checkpoint /var/lib/ailogmon/cloudwatch-checkpoint.json
 ```
 
-On ECS or EKS, give the task an IAM role with only `logs:FilterLogEvents` on the log group. Do not pass long-lived access keys. Run it in the same Region as the agents (for Singapore, `ap-southeast-1`), so trace data does not leave the Region.
+New AgentCore agents write spans to their own log group; older agents, gateways, memory and built-in tools use `aws/spans`. Name each group you want read (see [ingest.md](ingest.md)). On ECS or EKS, give the task an IAM role with only `logs:FilterLogEvents` on those log groups. Do not pass long-lived access keys. Run it in the same Region as the agents (for Singapore, `ap-southeast-1`), so trace data does not leave the Region.
 
 ## Operations
 
-- **State**: back up `/var/lib/ailogmon`. Losing the baseline file restarts learning; losing the CloudWatch checkpoint replays `-cloudwatch-lookback`.
+- **State**: back up `/var/lib/ailogmon`. Losing the baseline file restarts learning; losing a CloudWatch checkpoint replays `-cloudwatch-lookback`. With several log groups there is one checkpoint file per group.
 - **Sessions**: a session with no events for 15 minutes (`-session-idle`) is closed and anchored in its agent's chain. On shutdown every open session is anchored. A late event within 24 hours continues the session's chain in a new segment, anchored on its own. Events resent by an exporter are recognised by event ID and recorded once. Events without a session ID are chained per trace.
 - **Profiles** are read at start; restart to load new ones.
 - **Baseline approvals**: stop the server, then use `ailogmon baseline list|approve` (see [baseline.md](baseline.md)).

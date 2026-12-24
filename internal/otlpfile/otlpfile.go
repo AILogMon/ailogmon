@@ -33,6 +33,10 @@ import (
 
 const maxMessage = 64 << 20
 
+// AWSBatch is the most CloudWatch span records gathered into one request, so
+// a large export is neither held whole nor sent as one huge request.
+var AWSBatch = 1000
+
 var idKeys = map[string]bool{"traceId": true, "spanId": true, "parentSpanId": true, "trace_id": true, "span_id": true, "parent_span_id": true}
 
 // fixIDs rewrites hex IDs to base64 in place, recursively.
@@ -130,6 +134,15 @@ func readJSON(all []byte, fn func(*coltracepb.ExportTraceServiceRequest) error) 
 		lines = [][]byte{all}
 	}
 	var aws []*AWSSpan
+	add := func(sp *AWSSpan) error {
+		aws = append(aws, sp)
+		if len(aws) < AWSBatch {
+			return nil
+		}
+		req := &coltracepb.ExportTraceServiceRequest{ResourceSpans: GroupAWSSpans(aws)}
+		aws = nil
+		return fn(req)
+	}
 	for i, l := range lines {
 		l = bytes.TrimSpace(l)
 		if len(l) == 0 {
@@ -142,7 +155,9 @@ func readJSON(all []byte, fn func(*coltracepb.ExportTraceServiceRequest) error) 
 			if err != nil {
 				return fmt.Errorf("record %d: %w", i+1, err)
 			}
-			aws = append(aws, s)
+			if err := add(s); err != nil {
+				return err
+			}
 			continue
 		}
 		if msgs, ok := logEventMessages(l); ok {
@@ -154,7 +169,9 @@ func readJSON(all []byte, fn func(*coltracepb.ExportTraceServiceRequest) error) 
 				if err != nil {
 					return fmt.Errorf("record %d, event %d: %w", i+1, j+1, err)
 				}
-				aws = append(aws, s)
+				if err := add(s); err != nil {
+					return err
+				}
 			}
 			continue
 		}
