@@ -11,6 +11,15 @@ AILogMon is **source-available** under the [Business Source License 1.1](LICENSE
 
 Contributions are accepted under the [CLA](CLA.md). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Run it
+
+```sh
+docker run -d -e AILOGMON_API_KEY=... -v $PWD/profiles:/etc/ailogmon/profiles:ro \
+  -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 ghcr.io/ailogmon/ailogmon:0.1.0
+```
+
+See [docs/deploy.md](docs/deploy.md) for compose with an OpenTelemetry Collector, TLS and AWS AgentCore via CloudWatch, and [docs/ingest.md](docs/ingest.md) for every trace source.
+
 ## Development
 
 AILogMon ingests OpenTelemetry traces from any OTLP source: agents and SDKs over gRPC or HTTP (protobuf or JSON), an OpenTelemetry Collector, or trace files. AWS Bedrock AgentCore spans get extra enrichment. It chains every event into a per-session hash chain, and checks each action against the agent version's declared profile.
