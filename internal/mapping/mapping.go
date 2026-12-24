@@ -226,11 +226,14 @@ func operationFromSpanName(name string) string {
 // service.name, cloud.region). Explicit gen_ai.* values always win.
 func enrichAgentCore(e *event.Event, a attrs) {
 	e.Platform = event.PlatformAgentCore
+	// cloud.resource_id holds the runtime endpoint ARN and endpoint name.
+	// Its exact layout is not documented, so it is used whole until real
+	// records from a design partner show how to split it. It is the
+	// platform's word for who the agent is; gen_ai.agent.id is the agent's
+	// own, and the detector flags a mismatch.
+	e.PlatformAgentID = a.str(ResCloudResourceID)
 	if e.AgentID == "" {
-		// cloud.resource_id holds the runtime endpoint ARN and endpoint name.
-		// Its exact layout is not documented, so it is used whole until real
-		// records from a design partner show how to split it.
-		e.AgentID = a.str(ResCloudResourceID)
+		e.AgentID = e.PlatformAgentID
 	}
 	if e.AgentName == "" {
 		// service.name defaults to <agent-name>.<endpoint-name>.

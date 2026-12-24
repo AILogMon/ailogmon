@@ -42,6 +42,10 @@ pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
 python examples/send_agent_trace.py
 ```
 
+### Detection coverage today
+
+Replaying the 36 scenarios catches **7 of 26 attacks with the intended detector and 8 more with another rule; 11 are missed**, including M10-A (spoofed orchestrator message, critical). All 10 benign look-alikes stay quiet. The misses need detectors that are not built yet: the LLM judge for goal drift and deception, multi-agent and loop analysis, and content inspection. `internal/scenario/scenario_test.go` pins every verdict, so a change in coverage shows up as a test failure.
+
 ### Tests
 
 ```sh

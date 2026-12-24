@@ -22,7 +22,7 @@ AILogMon uses the OpenTelemetry GenAI semantic conventions:
 - `gen_ai.tool.name` on tool calls
 - `gen_ai.conversation.id` or `session.id` for the session
 
-Security context goes in `ailogmon.*` attributes, such as `ailogmon.principal.id`, `ailogmon.resource.uri`, `ailogmon.data.class` and `ailogmon.authz.decision`. See the schema spec. A span that lacks fields is still recorded; the event lists what is missing in `schema_issues`.
+Security context goes in `ailogmon.*` attributes, such as `ailogmon.principal.id`, `ailogmon.resource.uri`, `ailogmon.data.class` and `ailogmon.authz.decision`. See the schema spec. On AgentCore, `cloud.resource_id` is kept as the platform identity. If it differs from a self-declared `gen_ai.agent.id`, AILogMon raises `agent_identity_mismatch`, unless the profile lists the platform identity under `agent.platform_ids`. A span that lacks fields is still recorded; the event lists what is missing in `schema_issues`.
 
 Frameworks that emit OpenInference attributes instead of GenAI ones (for example some LangChain and CrewAI instrumentations) need mapping that is not in this version.
 

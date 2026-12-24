@@ -64,10 +64,15 @@ type Poller struct {
 	Deliver func([]*tracepb.ResourceSpans) error
 	// Logf reports problems that do not stop polling.
 	Logf func(format string, args ...any)
+	// MaxRetries is how many polls in a row may fail to deliver the same
+	// events before they are skipped (and logged), so one event the pipeline
+	// cannot take does not stop all later monitoring. Default 3.
+	MaxRetries int
 	// Now is the clock (tests).
 	Now func() time.Time
 
-	state *state
+	state    *state
+	failures int
 }
 
 // state is the checkpoint: the newest event timestamp read, and the IDs of
@@ -85,6 +90,7 @@ type Stats struct {
 	Spans   int // spans delivered
 	Skipped int // spans dropped as not agent spans
 	Bad     int // messages that were not span records
+	Dropped int // spans skipped after MaxRetries failed deliveries
 }
 
 func (p *Poller) now() time.Time {
@@ -219,11 +225,22 @@ func (p *Poller) Poll(ctx context.Context) (Stats, error) {
 	}
 	if len(spans) > 0 {
 		if err := p.Deliver(otlpfile.GroupAWSSpans(spans)); err != nil {
-			// Not committed: the same events are read again next poll.
-			return st, err
+			max := p.MaxRetries
+			if max <= 0 {
+				max = 3
+			}
+			p.failures++
+			if p.failures < max {
+				// Not committed: the same events are read again next poll.
+				return st, err
+			}
+			p.logf("cloudwatch %s: skipping %d spans after %d failed deliveries: %v", p.LogGroup, len(spans), p.failures, err)
+			st.Dropped = len(spans)
+		} else {
+			st.Spans = len(spans)
 		}
-		st.Spans = len(spans)
 	}
+	p.failures = 0
 	for id, ts := range fresh {
 		s.Seen[id] = ts
 	}
