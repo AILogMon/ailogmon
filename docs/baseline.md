@@ -51,7 +51,7 @@ AILogMon replaces personal data and secrets in argument values with placeholders
 crm.note note=[EMAIL]#h3fa9c1d2e4b7
 ```
 
-Findings and `ailogmon baseline list` show this form, and `approve` takes it as `list` prints it. Quote it in the shell. A value that redaction does not change has no fingerprint.
+Findings and `ailogmon baseline list` show this form, and `approve` takes it as `list` prints it. Quote it in the shell. A value that redaction does not change has no fingerprint, unless the value itself ends like one (`#h` and 12 hex digits): then AILogMon adds its own after it, so an agent cannot copy a fingerprint to pass a new value off as a known one. The tenant and agent are part of the fingerprint, so the same value has a different one for each agent.
 
 **The key file.** The fingerprint is an HMAC under a random key, because a plain hash of a phone number or NRIC can be reversed by trying every number. The key is in `<baseline-file>.key`, for example `/var/lib/ailogmon/baseline.json.key`. It is created on first use with mode 0600 and reused after that. It can be a symbolic link only to a file in the same directory or below it, by a relative path; AILogMon refuses any other link. Without `-baseline-file` the key is only in memory.
 

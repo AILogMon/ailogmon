@@ -13,6 +13,7 @@ package baseline
 // Created       : 2026-12-24
 
 import (
+	"encoding/binary"
 	"regexp"
 	"strings"
 	"time"
@@ -24,6 +25,10 @@ import (
 
 // Argument keys are "<tool> <name>=<value>". If redaction changed the value,
 // the key ends with a fingerprint of the raw key: "note=[EMAIL]#h3fa9c1d2e4b7".
+// So does the key of a value that itself ends like a fingerprint. Without its
+// own fingerprint, an agent could copy one from a finding and pass a new value
+// off as a known one. A stored key that ends like a fingerprint was therefore
+// always given it here, never by an agent.
 // The "h" keeps an all-digit fingerprint from looking like a number to redact.
 const (
 	printMark = "#h"
@@ -39,6 +44,19 @@ var printSuffix = regexp.MustCompile(printMark + `([0-9a-f]{12})$`)
 // must be the same before and after Save and Load.
 func jsonText(s string) string { return string([]rune(s)) }
 
+// fingerprint identifies a raw argument key, "<tool> <name>=<value>", of one
+// agent. Tenant and agent are included so that equal values cannot be linked
+// between them. Each field follows its length, so no two field lists give the
+// same input. The raw key is one field because a version 1 file holds it whole.
+func fingerprint(key *cryptosuite.FingerprintKey, tenant, agent, rawKey string) string {
+	var b []byte
+	for _, s := range []string{tenant, agent, rawKey} {
+		b = binary.AppendUvarint(b, uint64(len(s)))
+		b = append(b, s...)
+	}
+	return key.Fingerprint(b)
+}
+
 // argFeature describes one argument of a tool call.
 func (l *Learner) argFeature(e *event.Event, name string) feature {
 	prefix := e.ToolName + " " + name + "="
@@ -46,8 +64,10 @@ func (l *Learner) argFeature(e *event.Event, name string) feature {
 	if !redacted {
 		raw = e.Args[name]
 	}
-	f := feature{kind: KindArg, key: prefix + jsonText(e.Args[name]), print: l.key.Fingerprint([]byte(prefix + jsonText(raw)))}
-	if redacted {
+	f := feature{kind: KindArg, key: prefix + jsonText(e.Args[name]), print: fingerprint(l.key, e.TenantID, e.AgentID, prefix+jsonText(raw))}
+	// [SECURE]: e.Args is already cut, so this also sees a value that ends like
+	// a fingerprint only because of the cut.
+	if redacted || printSuffix.MatchString(f.key) {
 		f.key += printMark + f.print
 	}
 	return f
@@ -90,7 +110,9 @@ func (a *Agent) rename(from, to string) {
 	}
 }
 
-// indexPrints rebuilds prints from the stored keys.
+// indexPrints rebuilds prints from the stored keys, after convertArgs. It can
+// trust the suffix: a value that ends like a fingerprint is stored with its own
+// fingerprint after it.
 func (a *Agent) indexPrints() {
 	a.prints = map[string]string{}
 	add := func(k string) {
@@ -112,7 +134,7 @@ func (a *Agent) indexPrints() {
 func (l *Learner) convertArgs(a *Agent) {
 	features := make(map[string]int, len(a.Features))
 	for k, n := range a.Features {
-		features[convertArg(l.key, k)] += n
+		features[l.convertArg(a, k)] += n
 	}
 	a.Features = features
 	if a.Pending == nil {
@@ -120,18 +142,18 @@ func (l *Learner) convertArgs(a *Agent) {
 	}
 	pending := make(map[string]time.Time, len(a.Pending))
 	for k, at := range a.Pending {
-		pending[convertArg(l.key, k)] = at
+		pending[l.convertArg(a, k)] = at
 	}
 	a.Pending = pending
 }
 
-// convertArg returns the current form of a version 1 feature key.
+// convertArg returns the current form of a version 1 feature key of agent a.
 //
 // A value at the length limit may have been cut, so half a secret can be at
 // its end that no pattern matches, and the redacted form of the full value is
 // unknown. Its text is dropped and only the fingerprint is kept; storedKey
 // restores the text when the value is seen again.
-func convertArg(key *cryptosuite.FingerprintKey, k string) string {
+func (l *Learner) convertArg(a *Agent, k string) string {
 	kind, raw := SplitKey(k)
 	name, val, ok := strings.Cut(raw, "=")
 	if kind != KindArg || !ok {
@@ -139,12 +161,12 @@ func convertArg(key *cryptosuite.FingerprintKey, k string) string {
 	}
 	red := cutValue
 	if len(val) < event.MaxArgLen {
-		if red = redact.Text(val); red == val {
+		if red = redact.Text(val); red == val && !printSuffix.MatchString(raw) {
 			return k
 		}
 		if len(red) > event.MaxArgLen { // a placeholder can be longer than the value
 			red = jsonText(red[:event.MaxArgLen])
 		}
 	}
-	return fkey(kind, name+"="+red+printMark+key.Fingerprint([]byte(raw)))
+	return fkey(kind, name+"="+red+printMark+fingerprint(l.key, a.TenantID, a.AgentID, raw))
 }

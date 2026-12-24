@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -256,4 +257,152 @@ func TestApproveRedactedArgument(t *testing.T) {
 	}
 	expect(t, l, at, "ask "+mailA, false)
 	expect(t, l, at, "ask "+mailB, false)
+}
+
+var anyPrint = regexp.MustCompile(`#h[0-9a-f]{12}`)
+
+// printOf returns "#h<fingerprint>" of a note, as an alert for agent a1 shows
+// it. It uses a separate learner, so l and the saved file do not learn it.
+func printOf(t *testing.T, path, note string) string {
+	t.Helper()
+	m := New(nil)
+	if err := m.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	fs := expect(t, m, t0.Add(3*time.Hour), note, true)
+	if len(fs) != 1 || !anyPrint.MatchString(fs[0].Summary) {
+		t.Fatalf("no fingerprint in %v", fs)
+	}
+	return anyPrint.FindString(fs[0].Summary)
+}
+
+// An agent that sends the text of a known key sends a new value.
+func TestValueThatCopiesAKeyIsNew(t *testing.T) {
+	// The redacted form of edge is 50 bytes, so a fingerprint ends at the limit.
+	edge := strings.Repeat("x", 42) + " " + mailA
+	long := pad + "  " + mailB // [TRUNCATED] after conversion
+	path := writeV1(t, []string{"ask " + mailA, edge, long}, nil)
+	l := New(nil)
+	if err := l.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	copies := map[string]string{}
+	for k := range l.Agents()[0].Features {
+		if _, v, ok := strings.Cut(k, "note="); ok {
+			switch {
+			case strings.HasPrefix(v, "ask"):
+				copies["short"] = v
+			case strings.HasPrefix(v, cutValue):
+				copies[v] = v
+			}
+		}
+	}
+	at := t0.Add(time.Hour)
+	expect(t, l, at, edge, false)
+	for k := range l.Agents()[0].Features {
+		if _, v, _ := strings.Cut(k, "note="); strings.HasPrefix(v, "xxx") && strings.Contains(v, "[EMAIL]#h") {
+			if len(v) != event.MaxArgLen {
+				t.Fatalf("%q does not end at the limit", v)
+			}
+			copies["only after the cut"] = v + " and more"
+		}
+	}
+	if len(copies) < 3 {
+		t.Fatalf("setup: %v", copies)
+	}
+	for name, v := range copies {
+		t.Run(name, func(t *testing.T) {
+			expect(t, l, at, v, true)
+			expect(t, l, at, v, false) // pending: reported once
+		})
+	}
+	l = reload(t, l, path)
+	for _, v := range copies {
+		expect(t, l, at, v, false)
+	}
+	for _, v := range []string{"ask " + mailA, edge, long} {
+		expect(t, l, at, v, false)
+	}
+}
+
+// A stored value that ends in the fingerprint of another value must not
+// stand for that value after a reload.
+func TestCopiedFingerprintDoesNotHideAValue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	l, at := activeWith(t)
+	l = reload(t, l, path)
+	secret := "send " + mailB
+	fake := "weekly report" + printOf(t, path, secret)
+	expect(t, l, at, fake, true)
+	l.Approve("t", "a1")
+	l = reload(t, l, path)
+	expect(t, l, at, fake, false)
+	fs := expect(t, l, at, secret, true)
+	if len(fs) == 1 && !strings.Contains(fs[0].Summary, "note=send [EMAIL]#h") {
+		t.Errorf("summary %q", fs[0].Summary)
+	}
+}
+
+func TestLoadConvertsVersion1FingerprintLikeValue(t *testing.T) {
+	secret := "send " + mailB
+	first := writeV1(t, nil, nil)
+	copied := printOf(t, first, secret) // creates the key file
+	learned, pending := "weekly report"+copied, "monthly report"+copied
+	path := writeV1(t, []string{learned}, []string{pending})
+	key, err := os.ReadFile(keyPath(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath(path), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := New(nil)
+	if err := l.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"converted", "saved and loaded"} {
+		keys := argKeys(l.Agents()[0])
+		for _, v := range []string{learned, pending} {
+			if !regexp.MustCompile(`note=` + v + `#h[0-9a-f]{12}(\n|$)`).MatchString(keys) {
+				t.Errorf("%s: %q has no fingerprint of its own:\n%s", step, v, keys)
+			}
+		}
+		l = reload(t, l, path)
+	}
+	at := t0.Add(time.Hour)
+	expect(t, l, at, learned, false)
+	expect(t, l, at, pending, false)
+	expect(t, l, at, secret, true)
+}
+
+func TestFingerprintsDifferByTenantAndAgent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	// The first and the last differ only in where the tenant ends.
+	ids := [][2]string{{"t", "a1"}, {"t", "a2"}, {"u", "a1"}, {"ta", "1"}}
+	l := New(nil)
+	observe := func() {
+		for _, id := range ids {
+			e := noteEvent(t0, "ask "+mailA)
+			e.TenantID, e.AgentID = id[0], id[1]
+			l.Observe(e, nil)
+		}
+	}
+	observe()
+	l = reload(t, l, path)
+	observe() // the same agent gets the same fingerprint after a reload
+	seen := map[string]string{}
+	for _, a := range l.Agents() {
+		keys := argKeys(a)
+		if got := anyPrint.FindAllString(keys, -1); len(got) != 1 {
+			t.Fatalf("%s/%s: keys\n%s", a.TenantID, a.AgentID, keys)
+		}
+		p, id := anyPrint.FindString(keys), a.TenantID+"/"+a.AgentID
+		if other, ok := seen[p]; ok {
+			t.Errorf("%s and %s share fingerprint %s", other, id, p)
+		}
+		seen[p] = id
+	}
+	if len(seen) != len(ids) {
+		t.Errorf("%d fingerprints for %d agents", len(seen), len(ids))
+	}
 }
