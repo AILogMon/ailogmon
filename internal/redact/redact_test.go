@@ -3,7 +3,10 @@
 
 package redact
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestText(t *testing.T) {
 	cases := map[string]string{
@@ -25,5 +28,51 @@ func TestSummaryKeepsDomain(t *testing.T) {
 	got := Summary(`send to "mailto:wei.lim@gmail.com" by S1234567D`)
 	if got != `send to "mailto:[USER]@gmail.com" by [NRIC]` {
 		t.Fatal(got)
+	}
+}
+
+func TestSummaryTokenAndEmail(t *testing.T) {
+	// Built at run time so that no token-shaped literal is in the repository.
+	token := "github_pat_" + strings.Repeat("A1", 11) + "_" + strings.Repeat("b2C", 19) + "d3"
+	got := Summary("send GITHUB_TOKEN=" + token + ", to wei.lim@example.com")
+	if want := "send GITHUB_TOKEN=[SECRET], to [USER]@example.com"; got != want {
+		t.Errorf("Summary() = %q, want %q", got, want)
+	}
+}
+
+func TestTextGitHubFineGrainedToken(t *testing.T) {
+	// Built at run time so that no token-shaped literal is in the repository.
+	prefix := "github_pat_"
+	id := strings.Repeat("A1", 11)
+	token := prefix + id + "_" + strings.Repeat("b2C", 19) + "d3"
+	if len(token) != 93 {
+		t.Fatalf("synthetic token has %d characters, want 93", len(token))
+	}
+
+	cases := []struct{ name, in, want string }{
+		{"alone", token, "[SECRET]"},
+		{"in a sentence", "clone with " + token + " today", "clone with [SECRET] today"},
+		{"after equals", "GITHUB_TOKEN=" + token, "GITHUB_TOKEN=[SECRET]"},
+		{"quoted", `{"token":"` + token + `"}`, `{"token":"[SECRET]"}`},
+		{"before full stop", "use " + token + ".", "use [SECRET]."},
+		{"in brackets", "(" + token + "), then", "([SECRET]), then"},
+		{"between hyphens", "-" + token + "-", "-[SECRET]-"},
+		{"in a URL", "https://x:" + token + "@github.com/o/r", "https://x:[SECRET]@github.com/o/r"},
+		{"after underscore", "TOKEN_" + token, "TOKEN_[SECRET]"},
+		{"after escaped newline", `key:\n` + token, `key:\n[SECRET]`},
+		{"two tokens", token + "," + token, "[SECRET],[SECRET]"},
+		{"truncated", "use " + prefix + id + "_b2C", "use [SECRET]"},
+
+		{"prefix only", "tokens start with github_pat_", "tokens start with github_pat_"},
+		{"prefix in prose", "rotate any github_pat_ token, please", "rotate any github_pat_ token, please"},
+		{"elided token", "looks like github_pat_... or github_pat_XXXX", "looks like github_pat_... or github_pat_XXXX"},
+		{"identifier", "fix github_pat_rotation_reminder_for_expired_tokens", "fix github_pat_rotation_reminder_for_expired_tokens"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Text(c.in); got != c.want {
+				t.Errorf("Text(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
 	}
 }
