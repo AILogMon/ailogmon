@@ -16,17 +16,24 @@
 package evidence
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/event"
 )
 
+// Genesis is the start of a chain made with SHA-256. Chains start with the
+// zero digest of the algorithm configured in cryptosuite; any approved
+// algorithm's zero digest is accepted as a start when verifying.
 const Genesis = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+func genesis() string {
+	z, _ := cryptosuite.Zero(cryptosuite.Digest())
+	return z
+}
 
 // Anchor closes one session in its agent's chain.
 type Anchor struct {
@@ -72,7 +79,7 @@ func (c *Chain) Append(e *event.Event) error {
 	}
 	s := c.sessions[k]
 	if s == nil {
-		s = &session{tenant: e.TenantID, agent: e.AgentID, id: e.SessionID, head: Genesis}
+		s = &session{tenant: e.TenantID, agent: e.AgentID, id: e.SessionID, head: genesis()}
 		c.sessions[k] = s
 	}
 	e.PrevHash = s.head
@@ -102,7 +109,7 @@ func (c *Chain) closeLocked(tenant, agent, sess string, at time.Time) (Anchor, e
 	}
 	prev, ok := c.agents[agentKey(tenant, agent)]
 	if !ok {
-		prev = Genesis
+		prev = genesis()
 	}
 	a := Anchor{TenantID: tenant, AgentID: agent, SessionID: sess, SessionEvents: s.count,
 		SessionFinalHash: s.head, ClosedAt: at.UTC(), PrevHash: prev}
@@ -144,35 +151,57 @@ func (c *Chain) CloseIdle(idle time.Duration, now time.Time) ([]Anchor, error) {
 // encoding deterministic for this struct. Full RFC 8785 canonicalization
 // is needed once records cross language boundaries.
 func Hash(e *event.Event) (string, error) {
-	cp := *e
-	cp.Hash = ""
-	return hashJSON(cp)
+	return hashJSON(*e)
 }
 
 func hashJSON(v any) (string, error) {
-	if a, ok := v.(Anchor); ok {
-		a.Hash = ""
-		v = a
-	}
-	b, err := json.Marshal(v)
+	b, err := encode(v)
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(b)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return cryptosuite.Sum(b), nil
+}
+
+// encode is the byte form a record's hash covers: its JSON without Hash.
+func encode(v any) ([]byte, error) {
+	switch x := v.(type) {
+	case Anchor:
+		x.Hash = ""
+		v = x
+	case event.Event:
+		x.Hash = ""
+		v = x
+	}
+	return json.Marshal(v)
+}
+
+// check verifies one record: prev links to the expected hash (or, for the
+// first record, to the zero digest of an approved algorithm), and its hash
+// matches its content under the algorithm its label names, which must be
+// approved.
+func check(first bool, prev, gotPrev, hash string, v any) bool {
+	if first {
+		if !cryptosuite.IsZero(gotPrev) {
+			return false
+		}
+	} else if gotPrev != prev {
+		return false
+	}
+	b, err := encode(v)
+	return err == nil && cryptosuite.Verify(hash, b) == nil
 }
 
 // Verify checks that events (in order, one session) form an unbroken chain.
 // It returns the index of the first bad event, or -1.
+//
+// Each record is checked with the digest algorithm its own label names, so
+// a chain that spans an algorithm change still verifies; records labelled
+// with an algorithm that is not approved fail.
 func Verify(events []event.Event) int {
-	prev := Genesis
+	prev := ""
 	for i := range events {
-		e := &events[i]
-		if e.PrevHash != prev {
-			return i
-		}
-		h, err := Hash(e)
-		if err != nil || h != e.Hash {
+		e := events[i]
+		if !check(i == 0, prev, e.PrevHash, e.Hash, e) {
 			return i
 		}
 		prev = e.Hash
@@ -183,13 +212,9 @@ func Verify(events []event.Event) int {
 // VerifyAgent checks that anchors (in order, one agent) form an unbroken
 // chain. It returns the index of the first bad anchor, or -1.
 func VerifyAgent(anchors []Anchor) int {
-	prev := Genesis
+	prev := ""
 	for i, a := range anchors {
-		if a.PrevHash != prev {
-			return i
-		}
-		h, err := hashJSON(a)
-		if err != nil || h != a.Hash {
+		if !check(i == 0, prev, a.PrevHash, a.Hash, a) {
 			return i
 		}
 		prev = a.Hash

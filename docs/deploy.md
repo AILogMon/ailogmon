@@ -48,7 +48,7 @@ Put AILogMon behind a TLS-terminating load balancer, or give it a certificate:
 ailogmon serve -tls-cert /etc/ailogmon/tls/cert.pem -tls-key /etc/ailogmon/tls/key.pem ...
 ```
 
-Both listeners then use TLS. The API key travels in a header, so use TLS whenever traffic leaves the host. For the health check with TLS: `ailogmon health -url https://127.0.0.1:4318/healthz -ca /etc/ailogmon/tls/ca.pem`.
+Both listeners then use TLS 1.2 or later, and TLS 1.2 allows only ECDHE key exchange with AES-GCM or ChaCha20-Poly1305. Use `-tls-min-version 1.3` to require TLS 1.3. See [crypto.md](crypto.md) for every algorithm AILogMon uses and how to change them. The API key travels in a header, so use TLS whenever traffic leaves the host. For the health check with TLS: `ailogmon health -url https://127.0.0.1:4318/healthz -ca /etc/ailogmon/tls/ca.pem`.
 
 ## AWS Bedrock AgentCore with CloudWatch
 

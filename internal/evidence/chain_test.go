@@ -4,9 +4,12 @@
 package evidence
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/event"
 )
 
@@ -92,5 +95,42 @@ func TestCloseIdle(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].SessionID != "old" || got[0].AgentID != "a|b" {
 		t.Fatalf("want only the idle session closed, got %+v", got)
+	}
+}
+
+// A chain that spans a digest change verifies; relabelling a record to an
+// unapproved algorithm breaks it.
+func TestMixedAlgorithmChain(t *testing.T) {
+	defer cryptosuite.SetDigest(cryptosuite.DefaultDigest)
+	c := NewChain()
+	var evs []event.Event
+	for i, alg := range []string{cryptosuite.SHA256, cryptosuite.SHA256, cryptosuite.SHA512, cryptosuite.SHA3_256} {
+		if err := cryptosuite.SetDigest(alg); err != nil {
+			t.Fatal(err)
+		}
+		e := event.Event{EventID: fmt.Sprint(i), TenantID: "t", AgentID: "a", SessionID: "s"}
+		if err := c.Append(&e); err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, e)
+	}
+	if !strings.HasPrefix(evs[2].Hash, "sha512:") || !strings.HasPrefix(evs[3].Hash, "sha3-256:") {
+		t.Fatalf("labels: %s %s", evs[2].Hash, evs[3].Hash)
+	}
+	if i := Verify(evs); i != -1 {
+		t.Fatalf("mixed chain broken at %d", i)
+	}
+	bad := append([]event.Event(nil), evs...)
+	bad[1].Hash = "md5:" + strings.SplitN(bad[1].Hash, ":", 2)[1]
+	if Verify(bad) == -1 {
+		t.Fatal("relabelled record verified")
+	}
+	// The agent chain starts at the zero digest of the algorithm in use.
+	a, err := c.CloseSession("t", "a", "s", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(a.PrevHash, "sha3-256:000") || VerifyAgent([]Anchor{a}) != -1 {
+		t.Fatalf("anchor %+v", a)
 	}
 }

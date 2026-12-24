@@ -307,6 +307,8 @@ func list(k string, vs []string) *commonpb.KeyValue {
 	return &commonpb.KeyValue{Key: k, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: arr}}}
 }
 
+// id makes deterministic trace and span IDs for replayed fixtures. These are
+// test data, not evidence, so they do not go through cryptosuite.
 func id(n int, parts ...string) []byte {
 	h := sha256.Sum256([]byte(fmt.Sprint(parts, n)))
 	return h[:]

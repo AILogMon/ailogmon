@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/AILogMon/ailogmon/internal/baseline"
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/detect"
 	"github.com/AILogMon/ailogmon/internal/evidence"
 	"github.com/AILogMon/ailogmon/internal/ocsf"
@@ -29,6 +31,8 @@ type engineFlags struct {
 	noInfo   bool
 	grace    time.Duration
 
+	digest string
+
 	noBaseline   bool
 	baselineFile string
 	minLearn     time.Duration
@@ -45,6 +49,7 @@ func (e *engineFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&e.events, "events", false, "also write every normalized event")
 	fs.BoolVar(&e.noInfo, "no-info", false, "skip info-level findings such as first-seen notes")
 	fs.DurationVar(&e.grace, "grace", 0, "grace period after profile approval in which undeclared tools are anomalies, not violations (0 = default deny)")
+	fs.StringVar(&e.digest, "digest", cryptosuite.DefaultDigest, "digest for new evidence hashes: "+strings.Join(cryptosuite.Approved(), ", ")+"; existing records verify by their own label")
 	fs.BoolVar(&e.noBaseline, "no-baseline", false, "turn off the learned baseline")
 	fs.StringVar(&e.baselineFile, "baseline-file", "", "file that keeps learned baselines between runs; empty keeps them in memory")
 	fs.DurationVar(&e.minLearn, "baseline-min-learn", baseline.DefaultMinLearn, "shortest learning period per agent")
@@ -65,6 +70,9 @@ type engine struct {
 
 func (e *engineFlags) build() (*engine, error) {
 	ocsf.Version = version
+	if err := cryptosuite.SetDigest(e.digest); err != nil {
+		return nil, err
+	}
 	store := profile.NewStore()
 	n, err := store.LoadDir(e.tenant, e.profiles)
 	if err != nil {

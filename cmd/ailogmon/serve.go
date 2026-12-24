@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/receiver"
 )
 
@@ -32,6 +34,7 @@ func serve(args []string) error {
 	keyEnv := fs.String("key-env", "AILOGMON_API_KEY", "environment variable holding the API key that senders must present")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file (PEM) for both listeners; needs -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS private key file (PEM)")
+	tlsMin := fs.String("tls-min-version", "1.2", "lowest TLS version accepted: 1.2 or 1.3 (TLS 1.2 allows only ECDHE with AES-GCM or ChaCha20-Poly1305)")
 	idle := fs.Duration("session-idle", 15*time.Minute, "close a session and anchor it in the agent chain after this long without events")
 	var cw cloudWatchFlags
 	cw.register(fs)
@@ -44,6 +47,19 @@ func serve(args []string) error {
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return fmt.Errorf("-tls-cert and -tls-key go together")
+	}
+	var tlsCfg *tls.Config
+	if *tlsCert != "" {
+		cfg, err := cryptosuite.ServerTLS(*tlsMin)
+		if err != nil {
+			return err
+		}
+		cert, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey)
+		if err != nil {
+			return err
+		}
+		cfg.Certificates = []tls.Certificate{cert}
+		tlsCfg = cfg
 	}
 	if !listening && cw.logGroup == "" {
 		return fmt.Errorf("nothing to do: no listen address and no -cloudwatch-log-group")
@@ -77,12 +93,12 @@ func serve(args []string) error {
 	}
 	var hs *http.Server
 	if *httpAddr != "" {
-		hs = &http.Server{Addr: *httpAddr, Handler: r.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		hs = &http.Server{Addr: *httpAddr, Handler: r.Handler(), ReadHeaderTimeout: 10 * time.Second, TLSConfig: tlsCfg}
 		go func() {
 			var err error
 			if *tlsCert != "" {
 				log.Printf("OTLP/HTTP listening on %s (TLS)", *httpAddr)
-				err = hs.ListenAndServeTLS(*tlsCert, *tlsKey)
+				err = hs.ListenAndServeTLS("", "")
 			} else {
 				log.Printf("OTLP/HTTP listening on %s", *httpAddr)
 				err = hs.ListenAndServe()
@@ -93,12 +109,8 @@ func serve(args []string) error {
 		}()
 	}
 	var gopts []grpc.ServerOption
-	if *tlsCert != "" {
-		creds, err := credentials.NewServerTLSFromFile(*tlsCert, *tlsKey)
-		if err != nil {
-			return err
-		}
-		gopts = append(gopts, grpc.Creds(creds))
+	if tlsCfg != nil {
+		gopts = append(gopts, grpc.Creds(credentials.NewTLS(tlsCfg)))
 	}
 	gs := r.GRPCServer(gopts...)
 	if *grpcAddr != "" {

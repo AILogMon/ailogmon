@@ -28,8 +28,6 @@
 package baseline
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +40,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/detect"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/profile"
@@ -426,9 +425,8 @@ func finding(e *event.Event, rule string, sev detect.Severity, cls, format strin
 	if sev == detect.SevInfo {
 		kind = "info"
 	}
-	sum := sha256.Sum256([]byte(e.TenantID + "|" + e.EventID + "|" + rule))
 	return detect.Finding{
-		ID: hex.EncodeToString(sum[:16]), Time: e.End, Rule: rule, Kind: kind, Class: cls, Severity: sev,
+		ID: cryptosuite.ID([]byte(e.TenantID + "|" + e.EventID + "|" + rule)), Time: e.End, Rule: rule, Kind: kind, Class: cls, Severity: sev,
 		Summary:  fmt.Sprintf(format, args...),
 		TenantID: e.TenantID, Platform: string(e.Platform), AgentID: e.AgentID, AgentVersion: e.AgentVersion,
 		SessionID: e.SessionID, EventID: e.EventID, EventHash: e.Hash,
