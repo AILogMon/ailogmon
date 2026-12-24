@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+# SPDX-License-Identifier: BUSL-1.1
+#
+# Runs the security gate on every pull request. It holds no secrets and the
+# token is read-only, so it is safe on pull requests from forks. To enforce it,
+# make "security-gate" a required check on main.
+name: security
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  security-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+          cache: false
+      # The scripts come from the base commit where it has them, so a pull
+      # request cannot loosen the gate that judges it.
+      - name: Take the gate from the base commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate"
+          for f in pr-security.sh install-security-tools.sh; do
+            git show "$BASE:scripts/$f" >"$RUNNER_TEMP/gate/$f" 2>/dev/null || cp "scripts/$f" "$RUNNER_TEMP/gate/$f"
+          done
+      - name: Install the scanners
+        run: |
+          bash "$RUNNER_TEMP/gate/install-security-tools.sh" "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Security gate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash "$RUNNER_TEMP/gate/pr-security.sh" "$BASE"
