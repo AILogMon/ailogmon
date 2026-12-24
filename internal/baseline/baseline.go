@@ -138,8 +138,10 @@ func SplitKey(k string) (kind, key string) {
 	return
 }
 
-// feature is one behaviour an event shows. print is set for arguments only.
-type feature struct{ kind, key, print string }
+// feature is one behaviour an event shows. print and plain are set for
+// arguments only. plain is the raw key, or empty if that is never stored as it
+// is; it must not reach a finding, because it may hold what key redacts.
+type feature struct{ kind, key, print, plain string }
 
 // features lists what an event shows about the agent's behaviour.
 func (l *Learner) features(e *event.Event, prevTool string) []feature {

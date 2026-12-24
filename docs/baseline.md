@@ -51,7 +51,7 @@ AILogMon replaces personal data and secrets in argument values with placeholders
 crm.note note=[EMAIL]#h3fa9c1d2e4b7
 ```
 
-Findings and `ailogmon baseline list` show this form, and `approve` takes it as `list` prints it. Quote it in the shell. A value that redaction does not change has no fingerprint, unless the value itself ends like one (`#h` and 12 hex digits): then AILogMon adds its own after it, so an agent cannot copy a fingerprint to pass a new value off as a known one. The tenant and agent are part of the fingerprint, so the same value has a different one for each agent.
+Findings and `ailogmon baseline list` show this form, and `approve` takes it as `list` prints it. Quote it in the shell. A value that redaction does not change has no fingerprint, except in two cases. If the value itself ends like one (`#h` and 12 hex digits), AILogMon adds its own after it, so an agent cannot copy a fingerprint to pass a new value off as a known one. If the 64-byte limit cuts the value inside a character, such as `é`, the fingerprint keeps apart values whose shown text is the same. Two values are the same behaviour exactly when their first 64 bytes are equal. The tenant and agent are part of the fingerprint, so the same value has a different one for each agent.
 
 **The key file.** The fingerprint is an HMAC under a random key, because a plain hash of a phone number or NRIC can be reversed by trying every number. The key is in `<baseline-file>.key`, for example `/var/lib/ailogmon/baseline.json.key`. It is created on first use with mode 0600 and reused after that. It can be a symbolic link only to a file in the same directory or below it, by a relative path; AILogMon refuses any other link. Without `-baseline-file` the key is only in memory.
 
@@ -60,7 +60,7 @@ Findings and `ailogmon baseline list` show this form, and `approve` takes it as 
 - **If it is damaged or cannot be read**, AILogMon stops with an error and does not replace it. Restore it from a backup, or delete it to accept a new key.
 - Run `ailogmon baseline` as the same user as `serve`, because either can create the files.
 
-**Upgrading.** Baseline files from older versions hold values as they arrived. They are converted when loaded, and the raw values are gone from the file after the next save (within a minute for `serve`). Learned and pending behaviours are kept and do not alert again. Older versions cut values at 64 bytes, possibly through a secret, so a value of that length is shown as `[TRUNCATED]#h...` until it is seen again. Backups of the old file still hold raw values: delete them when you no longer need them. Older versions of AILogMon cannot read the new file, so keep a backup until you are sure that you will not go back.
+**Upgrading.** Baseline files from older versions hold values as they arrived. They are converted when loaded, and the raw values are gone from the file after the next save (within a minute for `serve`). Learned and pending behaviours are kept and do not alert again, with one exception: if the 64-byte limit cut a value inside a character, the old file has lost part of it, so that value alerts once more and its old entry stays in the file, unused. Older versions cut values at 64 bytes, possibly through a secret, so a value of that length is shown as `[TRUNCATED]#h...` until it is seen again. Backups of the old file still hold raw values: delete them when you no longer need them. Older versions of AILogMon cannot read the new file, so keep a backup until you are sure that you will not go back.
 
 ## Limits in this version
 

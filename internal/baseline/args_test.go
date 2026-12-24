@@ -7,12 +7,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
@@ -48,6 +51,13 @@ func noteEvent(at time.Time, note string) *event.Event {
 func activeWith(t *testing.T, notes ...string) (*Learner, time.Time) {
 	t.Helper()
 	l := New(nil)
+	return l, teach(t, l, notes...)
+}
+
+// teach makes a new learner learn the notes and become active. It returns the
+// time at which it is active.
+func teach(t *testing.T, l *Learner, notes ...string) time.Time {
+	t.Helper()
 	l.MinLearn, l.MinSessions = time.Hour, 0
 	l.Observe(noteEvent(t0, "first"), nil)
 	for _, n := range notes {
@@ -58,7 +68,7 @@ func activeWith(t *testing.T, notes ...string) (*Learner, time.Time) {
 	if !l.Agents()[0].Active() {
 		t.Fatal("not active")
 	}
-	return l, at
+	return at
 }
 
 func reload(t *testing.T, l *Learner, path string) *Learner {
@@ -167,6 +177,23 @@ func TestCutCharacterSurvivesSave(t *testing.T) {
 	expect(t, l, at, secret, false)
 }
 
+// Two values that differ only in the character that the limit cuts are two
+// behaviours: the bytes before the cut already differ.
+func TestCutCharacterStaysDistinct(t *testing.T) {
+	known := strings.Repeat("x", event.MaxArgLen-1)
+	l, at := activeWith(t, known+"é")
+	expect(t, l, at, known+"é", false)
+	expect(t, l, at, known+"语", true)
+}
+
+// Values with the same first 64 bytes are one behaviour, also if redaction
+// changes only the later one because of text beyond the limit.
+func TestEqualRawValuesUnchangedFirst(t *testing.T) {
+	mail := pad + strings.Repeat("x", event.MaxArgLen-len(pad)-3) + "@ab"
+	l, at := activeWith(t, mail+" one")
+	expect(t, l, at, mail+".sg two", false)
+}
+
 // writeV1 writes a file as versions before redaction did: raw values, cut at
 // 64 bytes, and no key file.
 func writeV1(t *testing.T, learned, pending []string) string {
@@ -198,7 +225,7 @@ func writeV1(t *testing.T, learned, pending []string) string {
 
 func TestLoadConvertsVersion1(t *testing.T) {
 	long := strings.Repeat("long note ", 10)
-	learned := []string{"anyone", "ask " + mailA, pad + token, pad + "  " + mailA, mailA + " " + long, long, strings.Repeat("语", 30)}
+	learned := []string{"anyone", "ask " + mailA, pad + token, pad + "  " + mailA, mailA + " " + long, long}
 	pending := []string{"org", "ask " + mailB, pad + "  " + mailB}
 	path := writeV1(t, learned, pending)
 
@@ -236,6 +263,107 @@ func TestLoadConvertsVersion1(t *testing.T) {
 	a = l.Agents()[0]
 	if strings.Contains(argKeys(a), cutValue) || a.Features[Key(KindArg, "crm.note note="+long[:64])] != 4 {
 		t.Errorf("keys\n%s", argKeys(a))
+	}
+}
+
+// A version 1 file has lost the bytes of a character that the limit cut, so
+// the value cannot be told from others that differ only there: it alerts once
+// more, and so does every other one.
+func TestLoadVersion1CutCharacter(t *testing.T) {
+	known := strings.Repeat("x", event.MaxArgLen-1)
+	path := writeV1(t, []string{known + "é"}, []string{"y" + known[1:] + "é"})
+	l := New(nil)
+	if err := l.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if a := l.Agents()[0]; len(a.Features) != 2 || len(a.Pending) != 1 {
+		t.Fatalf("lost behaviours:\n%s", argKeys(a))
+	}
+	at := t0.Add(time.Hour)
+	values := []string{known + "语", known + "é", "y" + known[1:] + "é"}
+	for _, v := range values {
+		expect(t, l, at, v, true)
+	}
+	l = reload(t, l, path)
+	for _, v := range values {
+		expect(t, l, at, v, false)
+	}
+}
+
+// randomNote returns a note from a small set, so that values repeat. Most are
+// near the limit and differ in cut characters, in what redaction changes
+// before, across or beyond the limit, or in a fingerprint copied from a.
+func randomNote(r *rand.Rand, a Agent) string {
+	pick := func(s ...string) string { return s[r.IntN(len(s))] }
+	if r.IntN(8) == 0 {
+		var copies []string
+		for _, k := range strings.Split(argKeys(a), "\n") {
+			if _, v, ok := strings.Cut(k, "note="); ok && len(v) <= event.MaxArgLen && anyPrint.MatchString(v) {
+				copies = append(copies, v)
+			}
+		}
+		if len(copies) > 0 {
+			sort.Strings(copies) // map order must not change the run
+			return pick(copies...) + pick("", " one", " "+mailA)
+		}
+	}
+	head := pick("", "语", mailA+" ", mailB+" ", "\uFFFD")
+	fill := event.MaxArgLen - len(head) - r.IntN(5)
+	body := pick("", strings.Repeat("x", fill), strings.Repeat("x", fill-4)+" a@b", strings.Repeat("x", 42)+" ")
+	return "n" + head + body + pick("", "é", "è", "语", "诮", "😀", "😁", "\uFFFD", "@ab", "@ab.sg", ".sg one", " "+mailA, " "+mailB)
+}
+
+// The rule for arguments: a value alerts exactly when no value with the same
+// first 64 raw bytes was seen before, in any order and across restarts.
+func TestArgumentsMatchRawValues(t *testing.T) {
+	cut := func(v string) string { return v[:min(len(v), event.MaxArgLen)] }
+	for seed := range uint64(20) {
+		for _, version1 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("seed %d version1 %v", seed, version1), func(t *testing.T) {
+				r := rand.New(rand.NewPCG(seed, 1))
+				seen := map[string]bool{"first": true}
+				var learned, pending []string
+				for i := range 15 {
+					v := randomNote(r, Agent{})
+					if version1 && i%3 == 0 && !seen[cut(v)] {
+						pending = append(pending, v)
+					} else {
+						learned = append(learned, v)
+					}
+					// Version 1 files lose the bytes of a cut character.
+					seen[cut(v)] = !version1 || utf8.ValidString(cut(v))
+				}
+				path := filepath.Join(t.TempDir(), "baseline.json")
+				if version1 {
+					path = writeV1(t, append(learned, "first"), pending)
+				}
+				// A fixed key, so that copied fingerprints are the same in every run.
+				if err := os.WriteFile(keyPath(path), []byte("hmac-sha256:"+strings.Repeat("0f", 32)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				l, at := New(nil), t0.Add(2*time.Hour)
+				if err := l.Load(path); err != nil {
+					t.Fatal(err)
+				}
+				if !version1 {
+					at = teach(t, l, learned...)
+				}
+				for i := range 300 {
+					if i%50 == 49 {
+						if i%100 == 99 {
+							l.Approve("t", "a1")
+						}
+						l = reload(t, l, path)
+					}
+					v := randomNote(r, l.Agents()[0])
+					expect(t, l, at, v, !seen[cut(v)])
+					seen[cut(v)] = true
+				}
+				if !anyPrint.MatchString(argKeys(l.Agents()[0])) {
+					t.Error("no value had a fingerprint")
+				}
+			})
+		}
 	}
 }
 
