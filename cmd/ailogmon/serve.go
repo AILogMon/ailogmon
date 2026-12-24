@@ -108,6 +108,12 @@ func serve(args []string) error {
 			for _, a := range anchors {
 				eng.out.Anchor(a)
 			}
+			if eng.baseline != nil {
+				eng.baseline.CloseIdle(0, time.Now())
+			}
+			if serr := eng.saveBaseline(); serr != nil && err == nil {
+				err = serr
+			}
 			return err
 		case err := <-errc:
 			return err
@@ -118,6 +124,12 @@ func serve(args []string) error {
 			}
 			for _, a := range anchors {
 				eng.out.Anchor(a)
+			}
+			if eng.baseline != nil {
+				eng.baseline.CloseIdle(*idle, now)
+			}
+			if err := eng.saveBaseline(); err != nil {
+				log.Print(err)
 			}
 		}
 	}
