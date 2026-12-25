@@ -252,7 +252,7 @@ func ReadDecisions(path string, v cryptosuite.Verifier) (_ []Decision, err error
 // DecisionIn reports whether a decision about the agent was made in the period.
 func (c *Checker) DecisionIn(s *Scope) bool {
 	return slices.ContainsFunc(c.decisions.list, func(r *record) bool {
-		return s.Names(r.decision.TenantID, r.decision.AgentID) && s.InPeriod(r.decision.Time)
+		return c.mine(r.decision.TenantID) && s.Names(r.decision.TenantID, r.decision.AgentID) && s.InPeriod(r.decision.Time)
 	})
 }
 

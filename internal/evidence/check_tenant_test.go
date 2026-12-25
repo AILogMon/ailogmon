@@ -5,6 +5,8 @@ package evidence
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -207,6 +209,22 @@ func TestCheckTenantAndScope(t *testing.T) {
 	}
 	// Only anchors of b are in the period, and only those of a are asked for.
 	want(t, checkTenant(t, "a", &Scope{From: time.Unix(2, 0)}, nil, lines), Incomplete, "no anchor and no decision in the files is in the scope")
+	// A decision of b in the period says nothing about a.
+	path := filepath.Join(t.TempDir(), "decisions.jsonl")
+	log, err := OpenDecisionLog(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if err := log.Append(Decision{Time: time.Unix(9, 0), Action: ActionBaselineApprove, TenantID: "b", AgentID: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	decision, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := append(slices.Clone(lines), strings.TrimSpace(string(decision)))
+	want(t, checkTenant(t, "a", &Scope{From: time.Unix(2, 0)}, nil, with), Incomplete, "no anchor and no decision in the files is in the scope")
 	// All anchors are outside the scope and without events, but one is of a.
 	if rep := checkTenant(t, "a", &Scope{From: time.Unix(9, 0)}, nil, anchors); rep.OutOfScope != 1 {
 		t.Errorf("out of scope: %d", rep.OutOfScope)

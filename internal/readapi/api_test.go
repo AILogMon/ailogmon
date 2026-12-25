@@ -152,7 +152,7 @@ func TestAccess(t *testing.T) {
 	for path := range routes {
 		for _, key := range []string{"", "wrong", testKey + "x", testKey[1:]} {
 			rec := x.do("GET", path, key)
-			if rec.Code != 401 || rec.Header().Get("WWW-Authenticate") != "Bearer" || rec.Body.String() != `{"error":"unauthorized"}` {
+			if rec.Code != 401 || rec.Header().Get("WWW-Authenticate") != "Bearer" || rec.Body.String() != `{"error":"unauthorized"}`+"\n" {
 				t.Errorf("%s with key %q: %d %s", path, key, rec.Code, rec.Body)
 			}
 		}
@@ -180,7 +180,7 @@ func TestAccess(t *testing.T) {
 	if rec := x.do("GET", "/v1/other", ""); rec.Code != 401 {
 		t.Errorf("an unknown path without a key: %d", rec.Code)
 	}
-	if rec := x.do("GET", "/healthz", ""); rec.Code != 200 || rec.Body.String() != `{"status":"ok"}` {
+	if rec := x.do("GET", "/healthz", ""); rec.Code != 200 || rec.Body.String() != `{"status":"ok"}`+"\n" {
 		t.Errorf("healthz: %d %s", rec.Code, rec.Body)
 	}
 	if rec := x.do("POST", "/healthz", ""); rec.Code != 405 {

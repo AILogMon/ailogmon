@@ -85,7 +85,11 @@ func (c *Checker) limits(rep *Report) []string {
 		}
 	}
 	if c.unlogged == 0 && len(rep.Logs) == 0 {
-		out = append(out, "The files have no anchors. If whole sessions, agents or runs were removed, this check cannot show it.")
+		of := ""
+		if c.Tenant != "" {
+			of = " of this tenant"
+		}
+		out = append(out, "The files have no anchors"+of+". If whole sessions, agents or runs were removed, this check cannot show it.")
 	}
 	if c.unlogged > 0 {
 		out = append(out,
