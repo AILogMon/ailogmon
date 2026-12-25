@@ -78,15 +78,18 @@ func TestSetDigest(t *testing.T) {
 
 type okVerifier struct{ called bool }
 
-func (v *okVerifier) Verify(context.Context, string, Signature) error { v.called = true; return nil }
+func (v *okVerifier) Verify(context.Context, Purpose, string, Signature) error {
+	v.called = true
+	return nil
+}
 
 func TestCheckSignature(t *testing.T) {
 	v := &okVerifier{}
 	d, _ := SumWith(SHA256, []byte("anchor"))
-	if err := CheckSignature(context.Background(), v, d, Signature{Algorithm: "rsa-pkcs1-1024"}); err == nil || v.called {
+	if err := CheckSignature(context.Background(), v, ForAnchor, d, Signature{Algorithm: "rsa-pkcs1-1024"}); err == nil || v.called {
 		t.Fatal("weak signature algorithm reached the verifier")
 	}
-	if err := CheckSignature(context.Background(), v, d, Signature{Algorithm: SigMLDSA65}); err != nil || !v.called {
+	if err := CheckSignature(context.Background(), v, ForAnchor, d, Signature{Algorithm: SigMLDSA65}); err != nil || !v.called {
 		t.Fatalf("approved: %v", err)
 	}
 }

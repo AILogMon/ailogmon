@@ -28,6 +28,15 @@ var approvedSig = map[string]bool{
 // algorithm.
 func IsApprovedSignature(name string) bool { return approvedSig[name] }
 
+// Purpose starts every signed message, so that a signature made for one kind
+// of record cannot be passed off as one for another.
+type Purpose string
+
+const (
+	ForAnchor   Purpose = "ailogmon session anchor signature v1"
+	ForDecision Purpose = "ailogmon decision signature v1"
+)
+
 // Signature is a detached signature with what is needed to check it.
 type Signature struct {
 	Algorithm string `json:"alg"`
@@ -41,23 +50,23 @@ type Signature struct {
 type Signer interface {
 	Algorithm() string
 	KeyID() string
-	Sign(ctx context.Context, labelledDigest string) (Signature, error)
+	Sign(ctx context.Context, p Purpose, labelledDigest string) (Signature, error)
 }
 
 // Verifier checks signatures for the keys it knows.
 type Verifier interface {
-	Verify(ctx context.Context, labelledDigest string, sig Signature) error
+	Verify(ctx context.Context, p Purpose, labelledDigest string, sig Signature) error
 }
 
 // CheckSignature rejects signatures with an unapproved algorithm before
 // asking the verifier, so a signature cannot be relabelled to a weaker
 // scheme.
-func CheckSignature(ctx context.Context, v Verifier, labelledDigest string, sig Signature) error {
+func CheckSignature(ctx context.Context, v Verifier, p Purpose, labelledDigest string, sig Signature) error {
 	if !IsApprovedSignature(sig.Algorithm) {
 		return fmt.Errorf("%w: signature %q", ErrNotApproved, sig.Algorithm)
 	}
 	if _, err := Algorithm(labelledDigest); err != nil {
 		return err
 	}
-	return v.Verify(ctx, labelledDigest, sig)
+	return v.Verify(ctx, p, labelledDigest, sig)
 }

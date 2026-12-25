@@ -25,10 +25,6 @@ import (
 	"fmt"
 )
 
-// anchorDomain starts every signed message, so that a signature made for an
-// anchor cannot be passed off as one made for something else.
-const anchorDomain = "ailogmon session anchor signature v1"
-
 // Errors for malformed keys. They never quote the key.
 var (
 	ErrPrivateKey = errors.New("not an Ed25519 private key (one PKCS #8 PEM block)")
@@ -37,8 +33,8 @@ var (
 
 // message is what is signed. It covers the algorithm and the key ID, so
 // neither can be changed without breaking the signature.
-func message(keyID, labelledDigest string) []byte {
-	return []byte(anchorDomain + "\n" + SigEd25519 + "\n" + keyID + "\n" + labelledDigest)
+func message(p Purpose, keyID, labelledDigest string) []byte {
+	return []byte(string(p) + "\n" + SigEd25519 + "\n" + keyID + "\n" + labelledDigest)
 }
 
 // NewSigningKey returns a new random Ed25519 key pair in PEM form. Write the
@@ -108,8 +104,8 @@ func ParseSigner(privatePEM []byte) (Signer, error) {
 func (s *ed25519Signer) Algorithm() string { return SigEd25519 }
 func (s *ed25519Signer) KeyID() string     { return s.id }
 
-func (s *ed25519Signer) Sign(_ context.Context, labelledDigest string) (Signature, error) {
-	return Signature{Algorithm: SigEd25519, KeyID: s.id, Value: s.sign(message(s.id, labelledDigest))}, nil
+func (s *ed25519Signer) Sign(_ context.Context, p Purpose, labelledDigest string) (Signature, error) {
+	return Signature{Algorithm: SigEd25519, KeyID: s.id, Value: s.sign(message(p, s.id, labelledDigest))}, nil
 }
 
 type ed25519Verifier map[string]ed25519.PublicKey // by key ID
@@ -133,7 +129,7 @@ func ParseVerifier(publicPEMs ...[]byte) (Verifier, error) {
 	return v, nil
 }
 
-func (v ed25519Verifier) Verify(_ context.Context, labelledDigest string, sig Signature) error {
+func (v ed25519Verifier) Verify(_ context.Context, p Purpose, labelledDigest string, sig Signature) error {
 	if sig.Algorithm != SigEd25519 {
 		return fmt.Errorf("%w: signature %q", ErrNotApproved, sig.Algorithm)
 	}
@@ -141,7 +137,7 @@ func (v ed25519Verifier) Verify(_ context.Context, labelledDigest string, sig Si
 	if !ok {
 		return fmt.Errorf("signed by another key, ID %.64q", sig.KeyID)
 	}
-	if !ed25519.Verify(pub, message(sig.KeyID, labelledDigest), sig.Value) {
+	if !ed25519.Verify(pub, message(p, sig.KeyID, labelledDigest), sig.Value) {
 		return errors.New("the signature is not valid")
 	}
 	return nil

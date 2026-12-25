@@ -37,21 +37,19 @@ func verifyCmd(args []string, stdout, stderr io.Writer) int {
 	fset.SetOutput(stderr)
 	asJSON := fset.Bool("json", false, "print the report as JSON")
 	maxLine := fset.Int("max-line", evidence.DefaultMaxLine>>20, "longest line to read, in MiB (1 to 1024)")
-	var keyFiles []string
-	fset.Func("public-key", "PEM `file` with a public key: every anchor must be signed by it; repeat after a key change", func(s string) error {
-		keyFiles = append(keyFiles, s)
-		return nil
-	})
+	keyFiles := publicKeyFlag(fset)
 	fset.Usage = func() {
 		fmt.Fprint(stderr, `usage: ailogmon verify [flags] FILE...
 
-Checks the evidence that serve or import wrote with -out FILE -events. It
+Checks the evidence that serve or import wrote with -out FILE -events, and
+decision logs (see ailogmon decisions). It
 needs only the files, and the public key if they are signed. Give all files of a log together, in any order.
 
 exit code:
-  0  VERIFIED    every event in the files matches its hash and has an anchor
+  0  VERIFIED    every event in the files matches its hash and has an anchor,
+                 and every decision matches its hash
   1  TAMPERED    the records contradict each other: one was changed, removed or added,
-                 or with -public-key an anchor has no valid signature
+                 or with -public-key an anchor or decision has no valid signature
   2  UNREADABLE  a line or file could not be read, or wrong usage
   3  INCOMPLETE  nothing contradicts, but not everything can be checked
 
@@ -78,17 +76,11 @@ exit code:
 		fmt.Fprintf(stderr, "ailogmon: %s: %v\n", printable(path), err)
 		return 2
 	}
-	var keys [][]byte
-	for _, path := range keyFiles {
-		b, err := readKeyFile(path, false)
-		if err == nil {
-			keys = append(keys, b)
-			c.Verifier, err = cryptosuite.ParseVerifier(keys...)
-		}
-		if err != nil {
-			return fail(path, err)
-		}
+	v, path, err := readVerifier(*keyFiles)
+	if err != nil {
+		return fail(path, err)
 	}
+	c.Verifier = v
 	for _, path := range fset.Args() {
 		if err := readEvidence(c, path); err != nil {
 			return fail(path, err)
@@ -111,6 +103,32 @@ exit code:
 		return 2
 	}
 	return verifyExit[rep.Result]
+}
+
+func publicKeyFlag(fs *flag.FlagSet) *[]string {
+	var files []string
+	fs.Func("public-key", "PEM `file` with a public key: every anchor and decision must be signed by it; repeat after a key change", func(s string) error {
+		files = append(files, s)
+		return nil
+	})
+	return &files
+}
+
+// readVerifier returns nil if there are no files, and with an error the file
+// that caused it.
+func readVerifier(files []string) (v cryptosuite.Verifier, path string, err error) {
+	var keys [][]byte
+	for _, path := range files {
+		b, err := readKeyFile(path, false)
+		if err == nil {
+			keys = append(keys, b)
+			v, err = cryptosuite.ParseVerifier(keys...)
+		}
+		if err != nil {
+			return nil, path, err
+		}
+	}
+	return v, "", nil
 }
 
 func readEvidence(c *evidence.Checker, path string) error {
@@ -137,6 +155,16 @@ func verifyText(rep *evidence.Report) []byte {
 	}
 	for _, l := range rep.Logs {
 		fmt.Fprintf(&b, "log %q: anchors %d to %d, head %q\n", l.LogID, l.FirstSeq, l.LastSeq, l.Head)
+	}
+	if rep.Decisions > 0 {
+		how := "not checked without -public-key"
+		if rep.SignaturesChecked {
+			how = "checked with the public keys"
+		}
+		fmt.Fprintf(&b, "%d decisions, %d have a signature, %s\n", rep.Decisions, rep.SignedDecisions, how)
+	}
+	for _, l := range rep.DecisionLogs {
+		fmt.Fprintf(&b, "decision log %q: decisions %d to %d, head %q\n", l.LogID, l.FirstSeq, l.LastSeq, l.Head)
 	}
 	for _, a := range rep.Agents {
 		fmt.Fprintf(&b, "tenant %q agent %q: %d starts, %d anchors, %d sessions (%d starts), %d of %d events anchored\n",

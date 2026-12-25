@@ -374,7 +374,7 @@ func TestApproveRedactedArgument(t *testing.T) {
 	expect(t, l, at, "ask "+mailB, true)
 	l = reload(t, l, path)
 	for k := range l.Agents()[0].Pending {
-		if n := l.Approve("t", "a1", k); n != 1 {
+		if n := len(l.Approve("t", "a1", k)); n != 1 {
 			t.Fatalf("approved %d", n)
 		}
 		break

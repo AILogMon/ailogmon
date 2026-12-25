@@ -29,7 +29,7 @@ When learning ends, AILogMon reports `baseline_active` and, for each declared to
 ## Protected growth
 
 - An event that broke the declared profile is never learned, so the baseline can never grow past the approved profile. Slowly repeating a violation does not make it normal.
-- Once active, a new behaviour inside the profile is reported once and kept as **pending**. It joins the baseline only when someone approves it. `-baseline-auto-absorb` adds it straight after its first anomaly instead.
+- Once active, a new behaviour inside the profile is reported once and kept as **pending**. It joins the baseline only when someone approves it. `-baseline-auto-absorb` adds it straight after its first anomaly instead. No person approves that, and it is not in the [approval history](approvals.md).
 - Rate statistics learn only from sessions without violations and below the spike limit.
 
 ## Keeping and approving baselines
@@ -37,9 +37,13 @@ When learning ends, AILogMon reports `baseline_active` and, for each declared to
 ```sh
 ailogmon serve ... -baseline-file /var/lib/ailogmon/baseline.json   # saved every minute and on shutdown
 ailogmon baseline list -baseline-file /var/lib/ailogmon/baseline.json
-ailogmon baseline approve -baseline-file /var/lib/ailogmon/baseline.json -tenant acme -agent AGENT "action=db.query delete"
-ailogmon baseline approve -baseline-file /var/lib/ailogmon/baseline.json -tenant acme -agent AGENT -all
+ailogmon baseline approve -baseline-file /var/lib/ailogmon/baseline.json -tenant acme -agent AGENT \
+  -by "Wei Lim" -reason "Clean-up job, ticket 4711" "action=db.query delete"
+ailogmon baseline approve -baseline-file /var/lib/ailogmon/baseline.json -tenant acme -agent AGENT \
+  -by "Wei Lim" -reason "Reviewed after the release" -all
 ```
+
+`-by` and `-reason` are required. Each approval is recorded in `<baseline-file>.decisions.jsonl` before the baseline changes: see [approvals.md](approvals.md).
 
 Stop `serve` before approving: it rewrites the file every minute. Without `-baseline-file`, baselines live in memory and are lost on restart. `-no-baseline` turns the baseline off.
 
@@ -75,4 +79,4 @@ Two arguments are the same behaviour exactly when their first 64 bytes are equal
 - Redaction is pattern based, so it can miss personal data such as names, and secrets of an unknown form. Send categories, not content.
 - One baseline per agent, across its versions.
 - No seasonality: a month-end spike is a spike unless a past month end is in the baseline.
-- Baselines are not yet signed or chained like evidence.
+- Baselines are not yet signed or chained like evidence. Approvals are: see [approvals.md](approvals.md).

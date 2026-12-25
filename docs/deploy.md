@@ -8,7 +8,7 @@ AILogMon is one binary, `ailogmon`, also shipped as a container image (`ghcr.io/
 
 - Declared profiles: one JSON file per agent version, in one directory. See `examples/profiles/`.
 - An API key that agents or the Collector present. Generate one with `openssl rand -hex 32`.
-- A place for state: the baseline file, its key file (`<baseline-file>.key`) and, if you use them, the CloudWatch checkpoint and the chain state. In the image this is `/var/lib/ailogmon`.
+- A place for state: the baseline file, its key file (`<baseline-file>.key`), the decision log (`<baseline-file>.decisions.jsonl`) and, if you use them, the CloudWatch checkpoint and the chain state. In the image this is `/var/lib/ailogmon`.
 
 ## Run the container
 
@@ -46,7 +46,7 @@ By default the evidence hashes have no key, and each start begins a new log. Two
 
 | Flag | Effect |
 | --- | --- |
-| `-signing-key FILE` | Signs every session anchor with this private key |
+| `-signing-key FILE` | Signs every session anchor and every decision with this private key |
 | `-chain-state FILE` | Continues one evidence log over all runs, so a removed run leaves a gap |
 
 ```sh
@@ -107,7 +107,8 @@ New AgentCore agents write spans to their own log group; older agents, gateways,
 - **State**: back up `/var/lib/ailogmon`. Losing the baseline file restarts learning. Losing its key file, `baseline.json.key`, makes arguments and destinations that were redacted alert once more (see [baseline.md](baseline.md#redacted-values)). Keep the key file private (mode 0600) and back it up separately from the baseline file if you can: together they allow guessing of redacted values. The state directory must support hard links, which are used to create the key file safely. Losing a CloudWatch checkpoint replays `-cloudwatch-lookback`. With several log groups there is one checkpoint file per group.
 - **Sessions**: a session with no events for 15 minutes (`-session-idle`) is closed and anchored in its agent's chain and in the log. On shutdown every open session is anchored. If the output cannot be written, AILogMon logs it and tries the anchors again every minute; lost events and findings are not written again. A late event within 24 hours continues the session's chain in a new segment, anchored on its own. Events resent by an exporter are recognised by event ID and recorded once. Events without a session ID are chained per trace.
 - **Profiles** are read at start; restart to load new ones.
-- **Baseline approvals**: stop the server, then use `ailogmon baseline list|approve` as the same user as the server (see [baseline.md](baseline.md)).
+- **Baseline approvals**: stop the server, then use `ailogmon baseline list|approve` as the same user as the server (see [baseline.md](baseline.md)). `approve` needs `-by` and `-reason`, and `-signing-key` if the server has one.
+- **Approval history**: `ailogmon decisions` prints who approved what, and since when each profile is in use ([approvals.md](approvals.md)). Back up the decision log. AILogMon starts without a usable one, but then logs an error and does not record the profiles.
 - **One tenant per process** in this version: the API key maps to `-tenant`.
 
 ## Limits of v0.1.0

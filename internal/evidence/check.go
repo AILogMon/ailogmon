@@ -53,12 +53,25 @@ const (
 	MaxIssues = 1000
 	// maxText bounds each identity copied from a file into a report, in bytes.
 	maxText = 256
+
+	cutLine = "the last line is cut short: a crash, or a file that is still being written"
 )
 
 // limits says what this check cannot show. It depends on what the files hold
 // and what was checked.
 func (c *Checker) limits(rep *Report) []string {
 	var out []string
+	if rep.Decisions > 0 {
+		out = append(out,
+			"The newest decisions, or a whole decision log, can be removed. To find that, compare the last sequence number and head with values noted elsewhere.",
+			"In a decision, \"by\" is what the operator typed. Only the account and the signing key say more about who it was.")
+		if rep.Events+rep.Anchors+rep.Findings == 0 {
+			if rep.SignaturesChecked {
+				return append(out, "Whoever holds the signing key can sign anything. Keep it apart from the files.")
+			}
+			return append(out, "No signatures were checked. Someone who can write to a decision log can add decisions, or change any and recompute every hash.")
+		}
+	}
 	if c.unlogged == 0 && len(rep.Logs) == 0 {
 		out = append(out, "The files have no anchors. If whole sessions, agents or runs were removed, this check cannot show it.")
 	}
@@ -106,6 +119,8 @@ type FileSummary struct {
 	Events   int    `json:"events"`
 	Anchors  int    `json:"anchors"`
 	Findings int    `json:"findings"`
+	// Decisions are of the decision log, which is a file of its own.
+	Decisions int `json:"decisions"`
 	// LongLines is how many lines were longer than MaxLine and not read.
 	LongLines int `json:"long_lines"`
 }
@@ -131,7 +146,7 @@ type LogSummary struct {
 	LogID    string `json:"log_id"`
 	FirstSeq uint64 `json:"first_seq"`
 	LastSeq  uint64 `json:"last_seq"`
-	// Head is the hash of the last anchor.
+	// Head is the hash of the last record.
 	Head string `json:"head"`
 }
 
@@ -152,6 +167,10 @@ type Report struct {
 	// SignedAnchors is how many anchors have a signature, valid or not.
 	SignedAnchors     int  `json:"signed_anchors"`
 	SignaturesChecked bool `json:"signatures_checked"`
+	// Decisions, and their logs, are apart from the anchors.
+	Decisions       int          `json:"decisions"`
+	SignedDecisions int          `json:"signed_decisions"`
+	DecisionLogs    []LogSummary `json:"decision_logs"`
 	// IssueCounts counts every issue; Issues lists up to MaxIssues of each status.
 	IssueCounts map[Status]int `json:"issue_counts"`
 	Issues      []Issue        `json:"issues"`
@@ -208,6 +227,8 @@ type record struct {
 	signature     string // as in the file, with its key
 	runHasEvents  bool   // on a root: the run also wrote its events
 	eventsMissing bool
+
+	decision *Decision
 }
 
 // chainSet holds all records of one kind, by the hash they claim.
@@ -229,7 +250,7 @@ type Checker struct {
 	// MaxLine is the longest line to read, in bytes. A longer line is
 	// skipped and reported.
 	MaxLine int
-	// Verifier, if set, must accept the signature of every anchor.
+	// Verifier, if set, must accept the signature of every anchor and decision.
 	Verifier cryptosuite.Verifier
 
 	files    []FileSummary
@@ -238,10 +259,12 @@ type Checker struct {
 	events   chainSet
 	anchors  chainSet
 	findings []findingRef
-	signed   int
-	unlogged int // anchors without a place in a log
-	counts   map[Status]int
-	issues   []Issue
+	// decisions are not linked by hash like the others: checkLogs is enough.
+	decisions chainSet
+	signed    map[string]int // by kind of record
+	unlogged  int            // anchors without a place in a log
+	counts    map[Status]int
+	issues    []Issue
 }
 
 // NewChecker returns an empty Checker.
@@ -249,9 +272,11 @@ func NewChecker() *Checker {
 	return &Checker{
 		MaxLine: DefaultMaxLine,
 		agents:  map[agentID]*agentState{}, sessions: map[sessionID]*sessionState{},
-		events:  chainSet{kind: "event", byHash: map[string]*record{}},
-		anchors: chainSet{kind: "anchor", byHash: map[string]*record{}},
-		counts:  map[Status]int{},
+		events:    chainSet{kind: "event", byHash: map[string]*record{}},
+		anchors:   chainSet{kind: "anchor", byHash: map[string]*record{}},
+		decisions: chainSet{kind: "decision", byHash: map[string]*record{}},
+		signed:    map[string]int{},
+		counts:    map[Status]int{},
 	}
 }
 
@@ -318,7 +343,7 @@ func (c *Checker) Read(name string, r io.Reader) error {
 		case json.Valid(text):
 			c.line(at, text)
 		case !ended:
-			c.issue(Incomplete, at, nil, "the last line is cut short: a crash, or a file that is still being written")
+			c.issue(Incomplete, at, nil, cutLine)
 		default:
 			c.issue(Unreadable, at, nil, "line is not valid JSON")
 		}
@@ -330,7 +355,7 @@ func (c *Checker) Read(name string, r io.Reader) error {
 
 func isKey(m map[string]json.RawMessage, k string) bool { _, ok := m[k]; return ok }
 
-// line sorts one valid JSON line into events, anchors and findings.
+// line sorts one valid JSON line into events, anchors, decisions and findings.
 func (c *Checker) line(at position, b []byte) {
 	// [SECURE]: decoders keep the last of two equal keys and hide the first.
 	if k, dup := duplicateKey(b); dup {
@@ -343,11 +368,11 @@ func (c *Checker) line(at position, b []byte) {
 	}
 	var typ string
 	_ = json.Unmarshal(env["type"], &typ)
-	body := map[string]string{"event": "event", "session_anchor": "anchor", "finding": "finding"}[typ]
+	body := map[string]string{"event": "event", "session_anchor": "anchor", "finding": "finding", "decision": "decision"}[typ]
 	if body == "" {
-		disguised := strings.EqualFold(typ, "event") || strings.EqualFold(typ, "session_anchor")
+		disguised := strings.EqualFold(typ, "event") || strings.EqualFold(typ, "session_anchor") || strings.EqualFold(typ, "decision")
 		for k := range env {
-			disguised = disguised || typ == "" && (strings.EqualFold(k, "type") || strings.EqualFold(k, "event") || strings.EqualFold(k, "anchor"))
+			disguised = disguised || typ == "" && (strings.EqualFold(k, "type") || strings.EqualFold(k, "event") || strings.EqualFold(k, "anchor") || strings.EqualFold(k, "decision"))
 		}
 		if disguised {
 			c.issue(Tampered, at, nil, "looks like an evidence record, but its \"type\" is not as AILogMon writes it")
@@ -393,9 +418,24 @@ func (c *Checker) line(at position, b []byte) {
 		r := &record{position: at, session: c.session(a.TenantID, a.AgentID, a.SessionID), hash: a.Hash, prev: a.PrevHash,
 			final: a.SessionFinalHash, count: a.SessionEvents, segment: a.Segment, closedAt: a.ClosedAt,
 			written: a.EventsWritten, logID: a.LogID, logSeq: a.LogSeq, logPrev: a.LogPrevHash}
-		c.checkSignature(r, a)
+		c.checkSignature(r, "anchor", cryptosuite.ForAnchor, a.Signature)
 		c.content(r, raw, anchorFields, `,"hash":""`)
 		c.add(&c.anchors, r)
+	case "decision":
+		c.files[at.file].Decisions++
+		var d Decision
+		if json.Unmarshal(raw, &d) != nil {
+			c.issue(Tampered, at, nil, "not a valid decision record")
+			return
+		}
+		r := &record{position: at, session: &sessionState{id: sessionID{tenant: d.TenantID, agent: d.AgentID}}, hash: d.Hash, prev: d.PrevHash,
+			logID: d.LogID, logSeq: d.Seq, logPrev: d.PrevHash, decision: &d}
+		if l := c.decisions.list; len(l) > 0 && l[len(l)-1].file == at.file && l[len(l)-1].logID != d.LogID {
+			c.issue(Tampered, at, r.session, "the decision is of another log than the one before it in this file")
+		}
+		c.checkSignature(r, "decision", cryptosuite.ForDecision, d.Signature)
+		c.content(r, raw, decisionFields, `,"hash":""`)
+		c.add(&c.decisions, r)
 	case "finding":
 		var f struct {
 			Hash string `json:"event_hash"`
@@ -437,22 +477,22 @@ func fieldsOf(v any) map[string]bool {
 	return out
 }
 
-var eventFields, anchorFields = fieldsOf(event.Event{}), fieldsOf(Anchor{})
+var eventFields, anchorFields, decisionFields = fieldsOf(event.Event{}), fieldsOf(Anchor{}), fieldsOf(Decision{})
 
-// checkSignature checks an anchor's signature if there is a Verifier.
-func (c *Checker) checkSignature(r *record, a Anchor) {
-	if a.Signature != nil {
-		c.signed++
+// checkSignature checks a record's signature if there is a Verifier.
+func (c *Checker) checkSignature(r *record, kind string, p cryptosuite.Purpose, sig *cryptosuite.Signature) {
+	if sig != nil {
+		c.signed[kind]++
 		// A Signature is two strings and bytes, so this cannot fail.
-		b, _ := json.Marshal(a.Signature)
+		b, _ := json.Marshal(sig)
 		r.signature = `,"signature":` + string(b)
 	}
 	if c.Verifier == nil {
 		return
 	}
-	if a.Signature == nil {
-		c.issue(Tampered, r.position, r.session, "the anchor is not signed")
-	} else if err := cryptosuite.CheckSignature(context.Background(), c.Verifier, a.Hash, *a.Signature); err != nil {
+	if sig == nil {
+		c.issue(Tampered, r.position, r.session, "the %s is not signed", kind)
+	} else if err := cryptosuite.CheckSignature(context.Background(), c.Verifier, p, r.hash, *sig); err != nil {
 		c.issue(Tampered, r.position, r.session, "signature: %s", clip(err.Error()))
 	}
 }
@@ -496,12 +536,12 @@ func (c *Checker) content(r *record, raw []byte, known map[string]bool, emptyHas
 }
 
 // add files a record under the hash it claims. Of two records with one hash
-// it keeps the one whose content matches. A good anchor of a log may be
+// it keeps the one whose content matches. Only a good anchor of a log may be
 // repeated with the same bytes: after a crash AILogMon writes the last ones
 // again.
 func (c *Checker) add(set *chainSet, r *record) {
 	if old := set.byHash[r.hash]; old != nil {
-		if r.logID != "" && !r.bad && !old.bad && r.signature == old.signature {
+		if set.kind == "anchor" && r.logID != "" && !r.bad && !old.bad && r.signature == old.signature {
 			return
 		}
 		c.issue(Tampered, r.position, r.session, "this %s has the same hash as %s: a duplicated line", set.kind, c.where(old))
@@ -571,8 +611,9 @@ func (c *Checker) Report() *Report {
 	c.checkEvents()
 	c.checkMissing()
 
-	rep := &Report{Result: Verified, Files: c.files, IssueCounts: c.counts, Logs: c.checkLogs(),
-		SignedAnchors: c.signed, SignaturesChecked: c.Verifier != nil, Agents: []*AgentSummary{}, Issues: []Issue{}}
+	rep := &Report{Result: Verified, Files: c.files, IssueCounts: c.counts, Logs: c.checkLogs("anchor", c.anchors.list),
+		DecisionLogs: c.checkLogs("decision", c.decisions.list), SignedDecisions: c.signed["decision"],
+		SignedAnchors: c.signed["anchor"], SignaturesChecked: c.Verifier != nil, Agents: []*AgentSummary{}, Issues: []Issue{}}
 	for _, f := range c.findings {
 		if c.events.byHash[f.hash] == nil {
 			rep.UnmatchedFindings++
@@ -583,8 +624,9 @@ func (c *Checker) Report() *Report {
 		rep.Events += f.Events
 		rep.Anchors += f.Anchors
 		rep.Findings += f.Findings
+		rep.Decisions += f.Decisions
 		rep.LongLines += f.LongLines
-		if f.Events+f.Anchors == 0 {
+		if f.Events+f.Anchors+f.Decisions == 0 {
 			c.issue(Incomplete, position{file: i}, nil, "the file has no evidence records")
 		}
 	}
@@ -676,12 +718,12 @@ func (c *Checker) checkAnchors() {
 	}
 }
 
-// checkLogs checks that the anchors of each log are complete from sequence
+// checkLogs checks that the records of each log are complete from sequence
 // number 1 on, and that each one names the anchor before it.
-func (c *Checker) checkLogs() []LogSummary {
+func (c *Checker) checkLogs(kind string, list []*record) []LogSummary {
 	logs := map[string][]*record{}
-	for _, a := range c.anchors.list {
-		if a.logID == "" && a.logSeq == 0 && a.logPrev == "" && !a.written {
+	for _, a := range list {
+		if kind == "anchor" && a.logID == "" && a.logSeq == 0 && a.logPrev == "" && !a.written {
 			c.unlogged++
 			continue
 		}
@@ -691,17 +733,24 @@ func (c *Checker) checkLogs() []LogSummary {
 	for _, id := range slices.Sorted(maps.Keys(logs)) {
 		list := logs[id]
 		slices.SortStableFunc(list, func(a, b *record) int { return cmp.Compare(a.logSeq, b.logSeq) })
-		seq, head := uint64(0), ""
+		seq, head, signed := uint64(0), "", false
 		for _, a := range list {
+			// [SECURE]: also without a public key, so that nobody can add to a
+			// signed log just by leaving the signature out. With one,
+			// checkSignature reports it.
+			if kind == "decision" && signed && a.signature == "" && c.Verifier == nil {
+				c.issue(Tampered, a.position, a.session, "the decision is not signed, but one before it is")
+			}
+			signed = signed || a.signature != ""
 			switch {
 			case id == "" || a.logSeq == 0 || cryptosuite.IsZero(a.logPrev) != (a.logSeq == 1):
-				c.issue(Tampered, a.position, a.session, "the place of this anchor in the log is not as AILogMon writes it")
+				c.issue(Tampered, a.position, a.session, "the place of this %s in the log is not as AILogMon writes it", kind)
 			case a.logSeq == seq:
-				c.issue(Tampered, a.position, a.session, "fork: more than one anchor has sequence number %d in log %q", seq, clip(id))
+				c.issue(Tampered, a.position, a.session, "fork: more than one %s has sequence number %d in log %q", kind, seq, clip(id))
 			case a.logSeq != seq+1:
-				c.issue(Tampered, a.position, a.session, "anchors %d to %d of log %q are missing", seq+1, a.logSeq-1, clip(id))
+				c.issue(Tampered, a.position, a.session, "%ss %d to %d of log %q are missing", kind, seq+1, a.logSeq-1, clip(id))
 			case seq > 0 && a.logPrev != head:
-				c.issue(Tampered, a.position, a.session, "the anchor does not follow anchor %d of log %q", seq, clip(id))
+				c.issue(Tampered, a.position, a.session, "the %s does not follow %s %d of log %q", kind, kind, seq, clip(id))
 			}
 			seq, head = a.logSeq, a.hash
 		}

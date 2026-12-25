@@ -14,7 +14,7 @@
 // Anchors also form one log across all agents: each has a sequence number
 // and the hash of the anchor before it, whichever agent that belongs to. A
 // state file (OpenState) keeps the log going between runs, and a Signer signs
-// each anchor. Segment Merkle roots and write-once storage (ADR-006) come later.
+// each anchor. A DecisionLog is a log of its own, for approvals. Segment Merkle roots and write-once storage (ADR-006) come later.
 package evidence
 
 import (
@@ -201,7 +201,7 @@ func (c *Chain) closeLocked(tenant, agent, sess string, at time.Time) (Anchor, e
 	}
 	a.Hash = h
 	if c.Signer != nil {
-		sig, err := c.Signer.Sign(context.Background(), h)
+		sig, err := c.Signer.Sign(context.Background(), cryptosuite.ForAnchor, h)
 		if err != nil {
 			return Anchor{}, fmt.Errorf("sign anchor: %w", err)
 		}
@@ -267,6 +267,9 @@ func hashJSON(v any) (string, error) {
 func encode(v any) ([]byte, error) {
 	switch x := v.(type) {
 	case Anchor:
+		x.Hash, x.Signature = "", nil
+		v = x
+	case Decision:
 		x.Hash, x.Signature = "", nil
 		v = x
 	case event.Event:

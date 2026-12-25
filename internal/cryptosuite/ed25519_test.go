@@ -39,17 +39,17 @@ func TestEd25519SignAndVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := Sum([]byte("anchor"))
-	sig, err := s.Sign(ctx, d)
+	sig, err := s.Sign(ctx, ForAnchor, d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckSignature(ctx, v, d, sig); err != nil {
+	if err := CheckSignature(ctx, v, ForAnchor, d, sig); err != nil {
 		t.Fatal(err)
 	}
-	if both, err := ParseVerifier(otherPub, pub); err != nil || CheckSignature(ctx, both, d, sig) != nil {
+	if both, err := ParseVerifier(otherPub, pub); err != nil || CheckSignature(ctx, both, ForAnchor, d, sig) != nil {
 		t.Fatal("two keys:", err)
 	}
-	foreign, err := other.Sign(ctx, d)
+	foreign, err := other.Sign(ctx, ForAnchor, d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,19 +60,24 @@ func TestEd25519SignAndVerify(t *testing.T) {
 	alg.Algorithm = SigMLDSA65
 	id.KeyID = "x"
 	for name, bad := range map[string]Signature{"other key": foreign, "other key, same ID": renamed, "short": short, "algorithm": alg, "key ID": id, "empty": {}} {
-		if CheckSignature(ctx, v, d, bad) == nil {
+		if CheckSignature(ctx, v, ForAnchor, d, bad) == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if CheckSignature(ctx, v, Sum([]byte("other")), sig) == nil {
+	if CheckSignature(ctx, v, ForAnchor, Sum([]byte("other")), sig) == nil {
 		t.Error("another digest: accepted")
+	}
+	if CheckSignature(ctx, v, ForDecision, d, sig) == nil {
+		t.Error("another purpose: accepted")
 	}
 }
 
 // The signed bytes name the purpose, the algorithm and the key.
 func TestSignedMessage(t *testing.T) {
-	if got := string(message("k", "sha256:00")); got != "ailogmon session anchor signature v1\ned25519\nk\nsha256:00" {
-		t.Fatalf("%q", got)
+	for p, first := range map[Purpose]string{ForAnchor: "ailogmon session anchor signature v1", ForDecision: "ailogmon decision signature v1"} {
+		if got := string(message(p, "k", "sha256:00")); got != first+"\ned25519\nk\nsha256:00" {
+			t.Fatalf("%q", got)
+		}
 	}
 }
 
