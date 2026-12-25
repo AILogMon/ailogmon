@@ -61,6 +61,8 @@ type Profile struct {
 	ApprovedBy    string      `json:"approved_by"`
 	ApprovedAt    time.Time   `json:"approved_at"`
 	Signature     string      `json:"signature,omitempty"`
+	// Content is the file as LoadDir read it.
+	Content []byte `json:"-"`
 }
 
 // Tool returns the declared tool with that name.
@@ -266,26 +268,30 @@ func (s *Store) Lookup(tenant, agentID, version string) (Match, bool) {
 	return Match{Profile: all[0]}, true
 }
 
-// LoadDir reads every *.json file in dir into the store for one tenant.
-func (s *Store) LoadDir(tenant, dir string) (int, error) {
+// LoadDir reads every *.json file in dir into the store for one tenant, and
+// returns the profiles.
+func (s *Store) LoadDir(tenant, dir string) ([]*Profile, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
+	out := make([]*Profile, 0, len(files))
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		var p Profile
 		dec := json.NewDecoder(strings.NewReader(string(b)))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&p); err != nil {
-			return 0, fmt.Errorf("%s: %w", f, err)
+			return nil, fmt.Errorf("%s: %w", f, err)
 		}
+		p.Content = b
 		if err := s.Add(tenant, &p); err != nil {
-			return 0, fmt.Errorf("%s: %w", f, err)
+			return nil, fmt.Errorf("%s: %w", f, err)
 		}
+		out = append(out, &p)
 	}
-	return len(files), nil
+	return out, nil
 }

@@ -127,7 +127,7 @@ func TestNewBehaviours(t *testing.T) {
 	if got := rules(l.Observe(g.ev(at, "n6", "db.read", "read", "internal", ""), nil)); fmt.Sprint(got) != "[baseline_new_transition]" {
 		t.Errorf("transition: %v", got)
 	}
-	if n := l.Approve("t", "a1"); n != 7 {
+	if n := len(l.Approve("t", "a1")); n != 7 {
 		t.Errorf("approved %d", n)
 	}
 	l.Approve("t", "a1")

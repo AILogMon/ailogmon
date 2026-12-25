@@ -94,22 +94,28 @@ func (c *Chain) CloseState() error {
 	return c.stateLock.Close()
 }
 
-func readState(path string) (logState, error) {
-	var s logState
+// openRegular opens a file for reading that is not a link.
+func openRegular(path string) (*os.File, error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		return s, err
+		return nil, err
 	}
 	defer root.Close()
 	fi, err := root.Lstat(filepath.Base(path))
 	if err != nil {
-		return s, err
+		return nil, err
 	}
-	// [SECURE]: saving replaces the name, so a link would split the state in two.
+	// [SECURE]: saving replaces the name, and the lock is on the name, so a
+	// link would split the state in two.
 	if !fi.Mode().IsRegular() {
-		return s, errors.New("not a regular file")
+		return nil, errors.New("not a regular file")
 	}
-	f, err := root.Open(filepath.Base(path))
+	return root.Open(filepath.Base(path))
+}
+
+func readState(path string) (logState, error) {
+	var s logState
+	f, err := openRegular(path)
 	if err != nil {
 		return s, err
 	}

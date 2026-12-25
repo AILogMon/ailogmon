@@ -50,7 +50,7 @@ func TestBaselineListApproveRedacted(t *testing.T) {
 		t.Fatalf("list:\n%s", out)
 	}
 	got := stdout(t, func() error {
-		return baselineCmd([]string{"approve", "-baseline-file", path, "-tenant", "acme", "-agent", "A", keys[0]})
+		return baselineCmd([]string{"approve", "-baseline-file", path, "-tenant", "acme", "-agent", "A", "-by", "Wei Lim", "-reason", "test", keys[0]})
 	})
 	if got != "approved 1 behaviours\n" {
 		t.Fatal(got)
@@ -84,7 +84,7 @@ func TestBaselineListApproveDestinations(t *testing.T) {
 	}
 	// The second key has a second "=" in it.
 	got := stdout(t, func() error {
-		return baselineCmd([]string{"approve", "-baseline-file", path, "-tenant", "acme", "-agent", "A", keys[1]})
+		return baselineCmd([]string{"approve", "-baseline-file", path, "-tenant", "acme", "-agent", "A", "-by", "Wei Lim", "-reason", "test", keys[1]})
 	})
 	if got != "approved 1 behaviours\n" {
 		t.Fatal(got)

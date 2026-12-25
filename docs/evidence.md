@@ -27,6 +27,7 @@ Each line is one JSON record.
 | --- | --- | --- |
 | Event | `{"type":"event","event":{...}}` | Yes, linked to the event before it in the session |
 | Session anchor | `{"type":"session_anchor","anchor":{...}}` | Yes, linked to the anchor before it of the same agent, and to the one before it in the log |
+| Decision | `{"type":"decision","decision":{...}}`, in a file of its own, see [approvals.md](approvals.md) | Yes, linked to the decision before it |
 | Finding | OCSF record, or `{"type":"finding",...}` | No. It names the hash of its event |
 
 An anchor is written when a session closes. It holds the hash of the last event and the number of events. A late event opens a new segment of the session, with its own anchor.
@@ -37,7 +38,7 @@ With `-signing-key` each anchor has a signature over its hash. The anchor's hash
 
 ## Signatures
 
-`-public-key FILE` requires that every anchor has a valid signature by this key. An anchor with no signature, a wrong one, or one by another key makes the result `TAMPERED`. Repeat the flag to give every key that was used, for example after a key change. Without the flag, signatures are not checked, and the report says so.
+`-public-key FILE` requires that every anchor and every decision has a valid signature by this key. A record with no signature, a wrong one, or one by another key makes the result `TAMPERED`. Repeat the flag to give every key that was used, for example after a key change. Without the flag, signatures are not checked, and the report says so.
 
 Get the public key from a source you trust, not from the place where the evidence file is. The key ID that `keygen` prints helps to compare.
 
@@ -53,8 +54,8 @@ A log that does not begin at sequence number 1 is `TAMPERED`, because the anchor
 
 | Result | Exit code | Meaning |
 | --- | --- | --- |
-| `VERIFIED` | 0 | Every event in the files matches its hash and has an anchor. See [what this check cannot show](#what-this-check-cannot-show) |
-| `TAMPERED` | 1 | The records contradict each other: one was changed, removed, or added inside a chain, or with `-public-key` an anchor has no valid signature. A few faults look the same, see [Good to know](#good-to-know) |
+| `VERIFIED` | 0 | Every event in the files matches its hash and has an anchor, and every decision matches its hash. See [what this check cannot show](#what-this-check-cannot-show) |
+| `TAMPERED` | 1 | The records contradict each other: one was changed, removed, or added inside a chain, or with `-public-key` an anchor or decision has no valid signature. A few faults look the same, see [Good to know](#good-to-know) |
 | `UNREADABLE` | 2 | A line is not JSON or is too long. Also wrong usage, or a file that cannot be read |
 | `INCOMPLETE` | 3 | Nothing contradicts, but not everything can be checked |
 
@@ -68,7 +69,7 @@ If more than one applies, the first in this order counts: `TAMPERED`, `UNREADABL
 - An event is missing in a session, and no anchor follows it. A crash or a live file can cause this, because events are chained and written in separate steps: later events can be in the file before it. It can also mean that the event was removed. If an anchor covers the events after the gap, the result is `TAMPERED`.
 - A finding names an event that is not in the files.
 - A record or field is not known to this version. Use the version that wrote the file, or a newer one.
-- A file has no events or anchors.
+- A file has no events, anchors or decisions.
 
 ## Good to know
 
@@ -93,6 +94,8 @@ Always:
 - That all records of a log were removed. Without `-chain-state` each start is a log of its own, so this can be a whole run.
 - That events were removed that have no anchor yet, from the newest back.
 - That findings were changed, added or removed. They are not chained or signed. The check only counts them and looks for their events.
+
+For decision logs, see [approvals.md](approvals.md#what-this-does-not-prove).
 
 With `-public-key`:
 
@@ -126,6 +129,7 @@ Also send the records to storage that nobody can change afterwards, and limit wh
 | `agents` | For each agent: `starts`, `anchors`, `sessions`, `session_starts`, `events`, `anchored_events` |
 | `logs` | For each log: `log_id`, `first_seq`, `last_seq`, `head` |
 | `signed_anchors`, `signatures_checked` | Number of anchors with a signature, valid or not, and whether `-public-key` was given |
+| `decisions`, `signed_decisions`, `decision_logs` | The same for decisions |
 | `issues` | `status`, `file`, `line`, `tenant_id`, `agent_id`, `session_id`, `message` |
 | `issue_counts` | Number of problems of each kind |
 | `limits` | What this check cannot show |

@@ -476,24 +476,25 @@ func finding(e *event.Event, rule string, sev detect.Severity, cls, format strin
 }
 
 // Approve moves pending behaviours of an agent into its baseline. With no
-// keys it approves all of them. It returns how many were approved.
-func (l *Learner) Approve(tenant, agent string, keys ...string) int {
+// keys it approves all of them. It returns the keys it approved, sorted.
+func (l *Learner) Approve(tenant, agent string, keys ...string) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a := l.agents[tenant+"|"+agent]
 	if a == nil {
-		return 0
+		return nil
 	}
-	n := 0
+	var approved []string
 	for k := range a.Pending {
 		if len(keys) > 0 && !contains(keys, k) {
 			continue
 		}
 		a.Features[k]++
 		delete(a.Pending, k)
-		n++
+		approved = append(approved, k)
 	}
-	return n
+	sort.Strings(approved)
+	return approved
 }
 
 func contains(xs []string, x string) bool {
