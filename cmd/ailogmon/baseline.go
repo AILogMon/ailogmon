@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +65,13 @@ func baselineCmd(args []string) error {
 		}
 		return nil
 	case "approve":
+		// [SECURE]: flags end at the first behaviour. A later one, such as
+		// -signing-key=FILE, must not be lost.
+		for _, arg := range fs.Args() {
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("%q: put all flags before the first behaviour", arg)
+			}
+		}
 		if *agent == "" {
 			return fmt.Errorf("-agent is required")
 		}
@@ -106,6 +114,9 @@ func baselineCmd(args []string) error {
 		if err := l.Load(*file); err != nil {
 			return err
 		}
+		if missing := notPending(l, *tenant, *agent, keys); len(missing) > 0 {
+			return fmt.Errorf("nothing approved: not pending for tenant %q agent %q: %s", *tenant, *agent, strings.Join(missing, ", "))
+		}
 		approved := l.Approve(*tenant, *agent, keys...)
 		if len(approved) > 0 {
 			for i, k := range approved {
@@ -124,6 +135,23 @@ func baselineCmd(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown baseline command %q", args[0])
+}
+
+// notPending returns the keys that the agent has not pending, quoted.
+func notPending(l *baseline.Learner, tenant, agent string, keys []string) []string {
+	var pending map[string]time.Time
+	for _, a := range l.Agents() {
+		if a.TenantID == tenant && a.AgentID == agent {
+			pending = a.Pending
+		}
+	}
+	var out []string
+	for _, k := range keys {
+		if _, ok := pending[k]; !ok {
+			out = append(out, strconv.Quote(item(k)))
+		}
+	}
+	return out
 }
 
 // item is a stored key as list shows it and approve takes it.

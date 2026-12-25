@@ -733,8 +733,15 @@ func (c *Checker) checkLogs(kind string, list []*record) []LogSummary {
 	for _, id := range slices.Sorted(maps.Keys(logs)) {
 		list := logs[id]
 		slices.SortStableFunc(list, func(a, b *record) int { return cmp.Compare(a.logSeq, b.logSeq) })
-		seq, head := uint64(0), ""
+		seq, head, signed := uint64(0), "", false
 		for _, a := range list {
+			// [SECURE]: also without a public key, so that nobody can add to a
+			// signed log just by leaving the signature out. With one,
+			// checkSignature reports it.
+			if kind == "decision" && signed && a.signature == "" && c.Verifier == nil {
+				c.issue(Tampered, a.position, a.session, "the decision is not signed, but one before it is")
+			}
+			signed = signed || a.signature != ""
 			switch {
 			case id == "" || a.logSeq == 0 || cryptosuite.IsZero(a.logPrev) != (a.logSeq == 1):
 				c.issue(Tampered, a.position, a.session, "the place of this %s in the log is not as AILogMon writes it", kind)

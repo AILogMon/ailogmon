@@ -62,7 +62,7 @@ func osAccount() string {
 }
 
 // recordProfiles records each profile whose content is not the one that the
-// log has last for that agent version.
+// log has last for that agent version. An error with one does not stop the rest.
 func recordProfiles(path string, signer cryptosuite.Signer, tenant string, profiles []*profile.Profile) error {
 	log, err := evidence.OpenDecisionLog(path, signer)
 	if err != nil {
@@ -76,6 +76,7 @@ func recordProfiles(path string, signer cryptosuite.Signer, tenant string, profi
 			last[version{d.TenantID, d.AgentID, d.AgentVersion}] = d.ProfileDigest
 		}
 	}
+	var errs []error
 	for _, p := range profiles {
 		// Verify uses the algorithm of the old digest, so a new -digest is no change.
 		if cryptosuite.Verify(last[version{tenant, p.Agent.ID, p.Agent.Version}], p.Content) == nil {
@@ -84,10 +85,10 @@ func recordProfiles(path string, signer cryptosuite.Signer, tenant string, profi
 		if err := log.Append(evidence.Decision{Time: time.Now().UTC(), TenantID: tenant, AgentID: p.Agent.ID,
 			Action: evidence.ActionProfileInUse, OSAccount: osAccount(), ProfileID: p.ProfileID, AgentVersion: p.Agent.Version,
 			ProposedBy: p.ProposedBy, ApprovedBy: p.ApprovedBy, ApprovedAt: p.ApprovedAt.UTC(), ProfileDigest: cryptosuite.Sum(p.Content)}); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("agent %q version %q: %w", p.Agent.ID, p.Agent.Version, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // decisionsCmd prints a decision log, but only if it passes its check.
@@ -109,6 +110,9 @@ func decisionsCmd(args []string, stdout io.Writer) error {
 	all, err := evidence.ReadDecisions(*path, v)
 	if err != nil {
 		return err
+	}
+	if len(all) == 0 {
+		return fmt.Errorf("decision log %s: %s: the file has no decisions, so there is nothing to check", printable(*path), evidence.Incomplete)
 	}
 	shown := []evidence.Decision{}
 	for _, d := range all {

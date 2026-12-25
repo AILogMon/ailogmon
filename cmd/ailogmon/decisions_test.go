@@ -16,6 +16,7 @@ import (
 	"github.com/AILogMon/ailogmon/internal/baseline"
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/evidence"
+	"github.com/AILogMon/ailogmon/internal/profile"
 )
 
 // pendingBaseline writes a baseline file with two pending behaviours.
@@ -137,13 +138,81 @@ func TestApproveRefused(t *testing.T) {
 	}
 }
 
+// A bad argument stops the approval before anything is written.
+func TestApproveArguments(t *testing.T) {
+	path, key := pendingBaseline(t), makeKey(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const good = "action=db.query delete"
+	for name, tc := range map[string]struct {
+		args []string
+		why  string
+	}{
+		"late key":        {[]string{"-by", "b", "-reason", "r", good, "-signing-key=" + key}, `"-signing-key=`},
+		"late by":         {[]string{"-reason", "r", good, "-by", "b"}, `"-by"`},
+		"after --":        {[]string{"-by", "b", "-reason", "r", "--", "-x=y"}, `"-x=y"`},
+		"one not pending": {[]string{"-by", "b", "-reason", "r", good, "tool=nosuch"}, `agent "A": "tool=nosuch"`},
+		"already normal":  {[]string{"-by", "b", "-reason", "r", "tool=db.query"}, `"tool=db.query"`},
+		"other agent":     {[]string{"-by", "b", "-reason", "r", "-agent", "B", good}, `agent "B"`},
+	} {
+		if err := approve(path, tc.args...); err == nil || !strings.Contains(err.Error(), tc.why) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(before, now) {
+		t.Errorf("the baseline changed (%v)", err)
+	}
+	if _, err := os.Stat(path + decisionSuffix); !os.IsNotExist(err) {
+		t.Errorf("a decision was recorded (%v)", err)
+	}
+}
+
+func TestDecisionsEmptyLog(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "d")
+	for _, content := range []string{"", "\n"} {
+		if err := os.WriteFile(log, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"-decision-log", log}, {"-decision-log", log, "-json"}} {
+			if out, err := history(args...); err == nil || out != "" || !strings.Contains(err.Error(), "INCOMPLETE") {
+				t.Errorf("%q: %v %q", content, err, out)
+			}
+		}
+		if code, _, _ := runVerify(log); code != 3 {
+			t.Errorf("%q: verify exit %d", content, code)
+		}
+	}
+}
+
+// One profile that cannot be recorded does not stop the others.
+func TestRecordProfilesGoesOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "d")
+	profiles := make([]*profile.Profile, 3)
+	for i, agent := range []string{"A", "B", "C"} {
+		profiles[i] = &profile.Profile{ProfileID: agent, Content: []byte(agent)}
+		profiles[i].Agent.ID = agent
+	}
+	for _, p := range profiles[:2] {
+		p.ProposedBy = strings.Repeat("x", evidence.DefaultMaxLine) // too long to record
+	}
+	err := recordProfiles(path, nil, "acme", profiles)
+	if err == nil || !strings.Contains(err.Error(), `agent "A"`) || !strings.Contains(err.Error(), `agent "B"`) {
+		t.Errorf("error: %v", err)
+	}
+	if ds, err := evidence.ReadDecisions(path, nil); err != nil || len(ds) != 1 || ds[0].AgentID != "C" {
+		t.Fatalf("%d records, %v", len(ds), err)
+	}
+}
+
 // If the baseline cannot be saved, the record is there and a retry works.
 func TestApproveSaveFails(t *testing.T) {
 	path := pendingBaseline(t)
 	if err := os.Mkdir(path+".tmp", 0o700); err != nil { // where Save writes first
 		t.Fatal(err)
 	}
-	args := []string{"-by", "b", "-reason", "r", "-all"}
+	args := []string{"-by", "b", "-reason", "r", "action=db.query delete", "tool=evil\x1b[2J"}
 	if err := approve(path, args...); err == nil || !strings.Contains(err.Error(), "run the command again") {
 		t.Fatal(err)
 	}

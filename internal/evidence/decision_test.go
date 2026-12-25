@@ -112,6 +112,8 @@ func TestDecisionLogTampered(t *testing.T) {
 	extra.LogID = "other"
 	fork := decisionOf(t, good[1])
 	fork.Reason = "forged"
+	tail := decisionOf(t, signed[2])
+	tail.Signature = nil
 	for name, tc := range map[string]struct {
 		lines []string
 		why   string
@@ -123,6 +125,7 @@ func TestDecisionLogTampered(t *testing.T) {
 		"repeated":   {[]string{good[0], good[1], good[1], good[2]}, "duplicated line"},
 		"fork":       {append(slices.Clone(good), forgeDecision(t, fork)), "fork"},
 		"other log":  {[]string{good[0], forgeDecision(t, extra), good[1], good[2]}, "of another log"},
+		"unsigned":   {[]string{signed[0], signed[1], forgeDecision(t, tail)}, "not signed, but one before it is"},
 		"disguised":  {append(slices.Clone(good), strings.Replace(good[2], `"decision",`, `"Decision",`, 1)), "looks like an evidence record"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -144,6 +147,14 @@ func TestDecisionLogTampered(t *testing.T) {
 		})
 	}
 	want(t, verifyLines(t, good[:2]), Verified, "") // the limit: the newest
+
+	// Turning signing on in a log is no problem without a public key.
+	path := filepath.Join(t.TempDir(), "d.jsonl")
+	appendDecisions(t, path, nil, "one")
+	appendDecisions(t, path, s, "two", "three")
+	if got, err := ReadDecisions(path, nil); err != nil || len(got) != 3 {
+		t.Fatalf("%d records, %v", len(got), err)
+	}
 
 	want(t, verifySigned(t, good, pub), Tampered, "the decision is not signed")
 	want(t, verifySigned(t, decisionLines(t, other), pub), Tampered, "signed by another key")
@@ -208,6 +219,23 @@ func TestDecisionLogAfterCrash(t *testing.T) {
 		if _, err := OpenDecisionLog(link, nil); err == nil || !strings.Contains(err.Error(), "regular") {
 			t.Fatalf("link: %v", err)
 		}
+	}
+}
+
+// After a failed write that is still in the file, a record would damage the log.
+func TestDecisionLogBroken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "d.jsonl")
+	l, err := OpenDecisionLog(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.broken = errNotUndone
+	if err := l.Append(Decision{}); !errors.Is(err, errNotUndone) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("something was written: %v", err)
 	}
 }
 

@@ -69,7 +69,11 @@ type DecisionLog struct {
 	lock    io.Closer
 	signer  cryptosuite.Signer // may be nil
 	records []Decision
+	broken  error // a failed write is still in the file
 }
+
+// errNotUndone says that part of a failed write may be in the file.
+var errNotUndone = errors.New("the failed write could not be undone")
 
 // OpenDecisionLog checks the log at path and locks it. If there is no file,
 // the first Append creates it.
@@ -99,6 +103,9 @@ func (l *DecisionLog) Append(d Decision) (err error) {
 			err = fmt.Errorf("decision log %s: %w", l.path, err)
 		}
 	}()
+	if l.broken != nil {
+		return l.broken
+	}
 	d.LogID, d.Seq, d.PrevHash = cryptosuite.RandomID(), 1, genesis()
 	if n := len(l.records); n > 0 {
 		last := l.records[n-1]
@@ -128,6 +135,9 @@ func (l *DecisionLog) Append(d Decision) (err error) {
 		return errors.New("the record is too long: approve fewer behaviours at once")
 	}
 	if err := appendLine(l.path, line); err != nil {
+		if errors.Is(err, errNotUndone) {
+			l.broken = err // another record after it would damage the log
+		}
 		return err
 	}
 	l.records = append(l.records, d)
@@ -169,7 +179,10 @@ func appendLine(path string, line []byte) (err error) {
 		err = syncDir(filepath.Dir(path))
 	}
 	if err != nil {
-		return errors.Join(err, f.Truncate(size))
+		if terr := f.Truncate(size); terr != nil {
+			return errors.Join(err, errNotUndone, terr)
+		}
+		return err
 	}
 	return nil
 }

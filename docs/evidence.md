@@ -55,7 +55,7 @@ A log that does not begin at sequence number 1 is `TAMPERED`, because the anchor
 | Result | Exit code | Meaning |
 | --- | --- | --- |
 | `VERIFIED` | 0 | Every event in the files matches its hash and has an anchor, and every decision matches its hash. See [what this check cannot show](#what-this-check-cannot-show) |
-| `TAMPERED` | 1 | The records contradict each other: one was changed, removed, or added inside a chain, or with `-public-key` an anchor or decision has no valid signature. A few faults look the same, see [Good to know](#good-to-know) |
+| `TAMPERED` | 1 | The records contradict each other: one was changed, removed, or added inside a chain, or with `-public-key` an anchor or decision has no valid signature. An unsigned decision after a signed one also counts, without the key too. A few faults look the same, see [Good to know](#good-to-know) |
 | `UNREADABLE` | 2 | A line is not JSON or is too long. Also wrong usage, or a file that cannot be read |
 | `INCOMPLETE` | 3 | Nothing contradicts, but not everything can be checked |
 

@@ -22,7 +22,9 @@ ailogmon decisions -decision-log baseline.json.decisions.jsonl -agent AGENT
 1 of 1 decisions shown. Hash chain: valid. Signatures: not checked.
 ```
 
-`decisions` prints the oldest record first. `-tenant` and `-agent` filter, `-json` prints a JSON array, and `-public-key FILE` also checks the signatures. If the log fails its check, the command prints no records, only an error, and the exit code is 1.
+`decisions` prints the oldest record first. `-tenant` and `-agent` filter, `-json` prints a JSON array, and `-public-key FILE` also checks the signatures. If the log fails its check, the command prints no records, only an error, and the exit code is 1. The same goes for a file without any decision. A filter that matches nothing is not an error.
+
+Put all flags of `approve` before the first behaviour. If a flag comes later, or a behaviour you name is not pending, `approve` stops and changes nothing.
 
 ## What a record holds
 
@@ -37,12 +39,13 @@ Personal data and secrets in the reason are [redacted](baseline.md#redacted-valu
 
 The default is `<baseline-file>.decisions.jsonl`, with mode 0600. `-decision-log FILE` changes it. Give `serve`, `import` and `approve` the same one. Without `-baseline-file` and `-decision-log`, `serve` and `import` record nothing.
 
-Each record has a sequence number and the hash of the record before it. With `-signing-key` it is also signed. Use the same key for `serve`, `import` and `approve`: a signed log refuses records without a signature. Records from before you turned signing on are `TAMPERED` with `-public-key`, so start a new log when you turn it on.
+Each record has a sequence number and the hash of the record before it. With `-signing-key` it is also signed. Use the same key for `serve`, `import` and `approve`: a signed log refuses records without a signature, and an unsigned record after a signed one is `TAMPERED`, also without `-public-key`. Records from before you turned signing on are `TAMPERED` with `-public-key`, so start a new log when you turn it on.
 
 `ailogmon verify` checks decision logs too, alone or together with evidence files, and reports them separately ([evidence.md](evidence.md)).
 
 - **Order.** An approval is on disk before the baseline file changes. If saving the baseline then fails, the command says so. Run it again: this is safe, and the log then has two records.
 - **Damaged log.** AILogMon never replaces a log or adds to one that fails its check. `approve` then changes nothing. `serve` and `import` log an error and go on without the record, and try again at the next start. Keep the damaged file, find out why, and move it away to start a new log.
+- **Signatures are not checked before writing.** `approve`, `serve` and `import` check the hashes, and that no unsigned record follows a signed one. They do not check signatures against a public key, so they can add to a log that holds a made-up signature. Run `ailogmon verify -public-key FILE` or `ailogmon decisions -public-key FILE` to find that.
 - **Cut last line.** After a crash the last line can be cut short. The error names the line. Keep a copy of the file, remove that line, and run the command again. An approval in a cut line never reached the baseline.
 - **In use.** Only one process can write at a time. Another one stops with "in use by another process" and changes nothing: run it again. The locks are on `<file>.lock` of the log and of the baseline file, and these files stay in place.
 - The log must be a regular file, not a link, in a directory that exists.
