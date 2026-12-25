@@ -8,8 +8,8 @@
 //     prev_hash set to the previous event's hash in the same tenant, agent
 //     and session.
 //   - An agent chain: when a session closes, its final hash is anchored in a
-//     per-agent chain of Anchor records, so a whole session cannot be
-//     dropped or swapped without breaking the agent chain.
+//     per-agent chain of Anchor records, so a session cannot be dropped or
+//     swapped without breaking the agent chain, unless it is the newest.
 //
 // This in-memory version is the first step toward ADR-006; segment Merkle
 // roots, signing and write-once storage come later.
@@ -92,8 +92,12 @@ func NewChain() *Chain {
 	return &Chain{ClosedRetention: DefaultClosedRetention, sessions: map[string]*session{}, agents: map[string]string{}, closed: map[string]*closedSession{}}
 }
 
-func sessionKey(tenant, agent, sess string) string { return tenant + "|" + agent + "|" + sess }
-func agentKey(tenant, agent string) string         { return tenant + "|" + agent }
+// Agents choose these IDs, so they are quoted: a "|" inside one must not put
+// two agents or sessions in one chain.
+func sessionKey(tenant, agent, sess string) string {
+	return fmt.Sprintf("%q|%q|%q", tenant, agent, sess)
+}
+func agentKey(tenant, agent string) string { return fmt.Sprintf("%q|%q", tenant, agent) }
 
 // SessionOf names the chain an event belongs to: its session ID, or its
 // trace when it has none, so events without a session ID do not all share

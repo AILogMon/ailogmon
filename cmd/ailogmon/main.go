@@ -6,6 +6,7 @@
 //	ailogmon serve   receive OTLP over gRPC (4317) and HTTP (4318)
 //	ailogmon import  analyse OTLP JSON or protobuf files, or forward them
 //	ailogmon baseline  list learned baselines or approve pending behaviour
+//	ailogmon verify  check evidence files offline
 //
 // Run "ailogmon <command> -h" for flags.
 package main
@@ -32,6 +33,8 @@ func main() {
 		err = health(os.Args[2:])
 	case "baseline":
 		err = baselineCmd(os.Args[2:])
+	case "verify":
+		os.Exit(verifyCmd(os.Args[2:], os.Stdout, os.Stderr))
 	case "version", "-version", "--version":
 		fmt.Println("ailogmon", version)
 	case "-h", "--help", "help":
@@ -54,6 +57,7 @@ commands:
   serve    receive agent traces over OTLP/gRPC and OTLP/HTTP and report findings
   import   analyse OTLP trace files (JSON or protobuf), or forward them to a server
   baseline list learned baselines, or approve pending behaviour
+  verify   check the hash chains in evidence files written by serve or import
   health   check that a running server answers (for container health checks)
   version  print the version
 `)

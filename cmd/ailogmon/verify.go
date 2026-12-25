@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+// SPDX-License-Identifier: BUSL-1.1
+
+package main
+
+// SECURITY CONTEXT
+// Entry Points  : command-line arguments; evidence files, possibly altered
+// Trust Boundary: file names and file content are untrusted
+// Data Sinks    : stdout and stderr, often a terminal
+// Auth Required : No - reads files the user can read
+// Sensitive Data: Yes - prints tenant, agent and session IDs, no other content
+// Known Risks   : see evidence.Limits
+// Created       : 2026-12-25
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf16"
+
+	"github.com/AILogMon/ailogmon/internal/evidence"
+)
+
+var verifyExit = map[evidence.Status]int{evidence.Verified: 0, evidence.Tampered: 1, evidence.Unreadable: 2, evidence.Incomplete: 3}
+
+// verifyCmd checks evidence files and returns the exit code.
+func verifyCmd(args []string, stdout, stderr io.Writer) int {
+	fset := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fset.SetOutput(stderr)
+	asJSON := fset.Bool("json", false, "print the report as JSON")
+	maxLine := fset.Int("max-line", evidence.DefaultMaxLine>>20, "longest line to read, in MiB (1 to 1024)")
+	fset.Usage = func() {
+		fmt.Fprint(stderr, `usage: ailogmon verify [flags] FILE...
+
+Checks the evidence that serve or import wrote with -out FILE -events. It
+needs only the files. Give all files of a log together, in any order.
+
+exit code:
+  0  VERIFIED    every event in the files matches its hash and has an anchor
+  1  TAMPERED    the records contradict each other: one was changed, removed or added
+  2  UNREADABLE  a line or file could not be read, or wrong usage
+  3  INCOMPLETE  nothing contradicts, but not everything can be checked
+
+`)
+		fset.PrintDefaults()
+	}
+	if err := fset.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fset.NArg() == 0 || *maxLine < 1 || *maxLine > 1024 {
+		fset.Usage()
+		return 2
+	}
+	c := evidence.NewChecker()
+	c.MaxLine = *maxLine << 20
+	for _, path := range fset.Args() {
+		if err := readEvidence(c, path); err != nil {
+			var pe *fs.PathError // its text repeats the path unquoted
+			if errors.As(err, &pe) {
+				err = pe.Err
+			}
+			fmt.Fprintf(stderr, "ailogmon: %s: %v\n", printable(path), err)
+			return 2
+		}
+	}
+	rep := c.Report()
+	var out []byte
+	if *asJSON {
+		b, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			fmt.Fprintln(stderr, "ailogmon:", err)
+			return 2
+		}
+		out = append(asciiJSON(b), '\n')
+	} else {
+		out = verifyText(rep)
+	}
+	if _, err := stdout.Write(out); err != nil {
+		fmt.Fprintln(stderr, "ailogmon:", err)
+		return 2
+	}
+	return verifyExit[rep.Result]
+}
+
+func readEvidence(c *evidence.Checker, path string) error {
+	// [SECURE]: the file is opened inside its directory, so its name cannot be
+	// a link to a file somewhere else.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return c.Read(path, f)
+}
+
+func verifyText(rep *evidence.Report) []byte {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "%s\n\n", rep.Result)
+	fmt.Fprintf(&b, "%d events, %d anchors, %d findings (%d without their event)\n", rep.Events, rep.Anchors, rep.Findings, rep.UnmatchedFindings)
+	if rep.LongLines > 0 {
+		fmt.Fprintf(&b, "%d lines were too long to read, so a record next to one can look removed. Try a larger -max-line.\n", rep.LongLines)
+	}
+	for _, a := range rep.Agents {
+		fmt.Fprintf(&b, "tenant %q agent %q: %d starts, %d anchors, %d sessions (%d starts), %d of %d events anchored\n",
+			a.TenantID, a.AgentID, a.Starts, a.Anchors, a.Sessions, a.SessionStarts, a.AnchoredEvents, a.Events)
+	}
+	if len(rep.Issues) > 0 {
+		fmt.Fprintln(&b)
+	}
+	total := 0
+	for _, n := range rep.IssueCounts {
+		total += n
+	}
+	for _, is := range rep.Issues {
+		fmt.Fprintf(&b, "%s %s", is.Status, printable(is.File))
+		if is.Line > 0 {
+			fmt.Fprintf(&b, ":%d", is.Line)
+		}
+		fmt.Fprintf(&b, ": %s", is.Message)
+		if is.TenantID+is.AgentID+is.SessionID != "" {
+			fmt.Fprintf(&b, " (tenant %q agent %q session %q)", is.TenantID, is.AgentID, is.SessionID)
+		}
+		fmt.Fprintln(&b)
+	}
+	if more := total - len(rep.Issues); more > 0 {
+		fmt.Fprintf(&b, "... and %d more\n", more)
+	}
+	fmt.Fprint(&b, "\nWhat this check cannot show:\n")
+	for _, l := range rep.Limits {
+		fmt.Fprintf(&b, "- %s\n", l)
+	}
+	return b.Bytes()
+}
+
+// printable returns s as it is if it is safe on a terminal, else quoted.
+func printable(s string) string {
+	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) || r == unicode.ReplacementChar }) {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
+// asciiJSON escapes every character outside printable ASCII. encoding/json
+// leaves some control characters, such as U+009B, as they are.
+func asciiJSON(b []byte) []byte {
+	var out bytes.Buffer
+	for _, r := range string(b) {
+		switch {
+		case r < 0x7f:
+			out.WriteRune(r)
+		case r > 0xffff:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&out, `\u%04x\u%04x`, hi, lo)
+		default:
+			fmt.Fprintf(&out, `\u%04x`, r)
+		}
+	}
+	return out.Bytes()
+}

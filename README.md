@@ -46,6 +46,15 @@ python examples/send_agent_trace.py
 
 Replaying the 36 scenarios catches **7 of 26 attacks with the intended detector and 8 more with another rule; 11 are missed**, including M10-A (spoofed orchestrator message, critical). All 10 benign look-alikes stay quiet. The misses need detectors that are not built yet: the LLM judge for goal drift and deception, multi-agent and loop analysis, and content inspection. `internal/scenario/scenario_test.go` pins every verdict, so a change in coverage shows up as a test failure.
 
+### Check the evidence
+
+```sh
+go run ./cmd/ailogmon import -profiles examples/profiles -out evidence.jsonl -events FILE...
+go run ./cmd/ailogmon verify evidence.jsonl
+```
+
+`verify` works offline and reports records that contradict the hash chain. Some removed or added records cannot be found this way. [docs/evidence.md](docs/evidence.md) explains the results and what the check cannot show.
+
 ### Tests
 
 ```sh
@@ -56,13 +65,13 @@ To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC
 
 | Package | Role |
 | --- | --- |
-| `cmd/ailogmon` | The `serve` and `import` commands |
+| `cmd/ailogmon` | The `serve`, `import`, `verify`, `baseline` and `health` commands |
 | `internal/receiver` | OTLP/gRPC and OTLP/HTTP (protobuf and JSON) trace receiver; the API key sets the tenant |
 | `internal/otlpfile` | Reads OTLP JSON and protobuf trace files, and AgentCore span records exported from CloudWatch Logs |
 | `internal/connector/cwlogs` | Pulls AgentCore spans from CloudWatch Logs |
 | `internal/mapping` | OTLP spans to normalized events; AgentCore resource-attribute enrichment |
 | `internal/profile` | Declared profiles (one per agent version, immutable) |
-| `internal/evidence` | Per-session hash chain; each closed session is anchored in a per-agent chain |
+| `internal/evidence` | Per-session hash chain; each closed session is anchored in a per-agent chain; checks evidence files ([docs/evidence.md](docs/evidence.md)) |
 | `internal/detect` | Observed-vs-declared rules and first-seen tools |
 | `internal/baseline` | Learned per-agent baseline: new tools, actions, destinations, sequences and rate spikes ([docs/baseline.md](docs/baseline.md)) |
 | `internal/pipeline` | Wires the steps together in one process |
