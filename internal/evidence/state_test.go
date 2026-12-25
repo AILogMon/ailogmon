@@ -50,7 +50,7 @@ func addSession(t *testing.T, c *Chain, agent, sess string) {
 }
 
 func TestStateContinuesLog(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "new", "chain.json")
+	path := filepath.Join(t.TempDir(), "chain.json")
 	out := &memSink{}
 	for _, agent := range []string{"a", "b", "a"} {
 		c := NewChain()
@@ -204,6 +204,9 @@ func TestFlushKeepsUnwritten(t *testing.T) {
 // If the state cannot be saved, no anchor may reach the output.
 func TestFlushNeedsState(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	c := NewChain()
 	if err := c.OpenState(filepath.Join(dir, "chain.json")); err != nil {
 		t.Fatal(err)

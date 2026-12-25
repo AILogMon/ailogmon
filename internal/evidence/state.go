@@ -55,16 +55,14 @@ type stateFile struct {
 // OpenState continues the log in the state file at path, or starts one if
 // there is no file, and keeps the file up to date from then on. Call it
 // before the chain is used, and CloseState at the end. Any other problem
-// than a missing file is an error: a silent new log would hide it.
+// than a missing file is an error, also a missing directory: a silent new log
+// would hide it.
 func (c *Chain) OpenState(path string) (err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("chain state %s: %w", path, err)
 		}
 	}()
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
-	}
 	lock, err := lockFile(path + ".lock")
 	if err != nil {
 		return err

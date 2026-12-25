@@ -164,10 +164,10 @@ func (e *engineFlags) build() (*engine, error) {
 		if err := chain.OpenState(e.chainState); err != nil {
 			return nil, err
 		}
-		// Anchors that a crash kept out of the output.
+		// Anchors that a crash kept out of the output. If the output still
+		// cannot be written they stay pending: detection must go on.
 		if err := chain.Flush(o); err != nil {
-			eng.close()
-			return nil, err
+			log.Print(err)
 		}
 	}
 	return eng, nil
