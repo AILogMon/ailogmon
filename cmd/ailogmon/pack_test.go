@@ -264,7 +264,7 @@ func TestPublish(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
 			never := make(chan struct{})
 			err := publish(path, func(f *os.File) error {
 				if err := errors.Join(half(f), self.Signal(sig)); err != nil {

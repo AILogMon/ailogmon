@@ -13,7 +13,7 @@ Give all evidence files of a log together. `-tenant` is `default` if you leave i
 
 `pack` first checks the source files as `ailogmon verify` does, and has the same [exit codes](evidence.md#results). It writes the pack also if the result is not `VERIFIED`, and the report shows the result first. If it cannot write a pack, for example because the agent has no records in the period or the output file exists, it prints an error and the exit code is 2.
 
-The pack gets its name only when it is complete. Until then it is a file `ailogmon-pack-*.tmp` in the same directory, which `pack` removes if it fails or is stopped with SIGINT (Ctrl-C) or SIGTERM. After SIGKILL or a power failure this file can stay. It holds evidence, so delete it. The directory must be on a file system with hard links.
+The pack gets its name only when it is complete. Until then it is a file `ailogmon-pack-*.tmp` in the same directory, which `pack` removes if it fails or is stopped with SIGINT (Ctrl-C), SIGTERM or SIGHUP. After SIGKILL, SIGQUIT or a power failure this file can stay. It holds evidence, so delete it. The directory must be on a file system with hard links.
 
 ## What is in it
 

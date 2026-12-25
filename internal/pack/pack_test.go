@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -697,6 +698,11 @@ func TestCheckLayout(t *testing.T) {
 	wide = le.AppendUint64(append(wide, "PK\x06\x07\x00\x00\x00\x00"...), uint64(end64))
 	wide = append(wide, "\x01\x00\x00\x00PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00"...)
 	wide = append(le.AppendUint32(wide, uint32(len(wide)-16-65535)), 0, 0)
+
+	// Refused before the entries are read: their number has no limit there.
+	if _, err := openZip(bytes.NewReader(wide), int64(len(wide))); !errors.Is(err, errLayout) {
+		t.Errorf("64-bit records: %v", err)
+	}
 
 	// The first entry as a raw one, with data after the end of the compressed one.
 	var trailing bytes.Buffer

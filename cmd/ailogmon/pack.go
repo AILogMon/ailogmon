@@ -198,14 +198,14 @@ func writePack(o pack.Options, out, profiles, decisionLog, signingKey string, ke
 }
 
 // publish makes a new file at path with what write puts into it. The file gets
-// this name only when it is complete. If write fails, or SIGINT or SIGTERM
-// stops it, nothing is left.
+// this name only when it is complete. If write fails, or SIGINT, SIGTERM
+// or SIGHUP stops it, nothing is left.
 func publish(path string, write func(*os.File) error) error {
 	// Link below finds this out too, but only after all the work.
 	if _, err := os.Lstat(path); err == nil {
 		return fs.ErrExist
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	f, err := os.CreateTemp(filepath.Dir(path), "ailogmon-pack-*.tmp") // mode 0600
 	if err != nil {

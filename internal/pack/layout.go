@@ -30,6 +30,9 @@ const (
 	endLen     = 22 // bytes of the end record, without a comment
 	endMark    = "PK\x05\x06"
 	maxComment = 1<<16 - 1
+	// The locator of 64-bit records stands right before the end record.
+	locatorLen  = 20
+	locatorMark = "PK\x06\x07"
 	// maxDirectory is more than Write needs: 46 bytes and a short name each.
 	maxDirectory = maxEntries * 100
 )
@@ -59,6 +62,11 @@ func openZip(r io.ReaderAt, size int64) (*zip.Reader, error) {
 	// [SECURE]: zip.Reader reads all entries it finds from start on, whatever
 	// their number in the end record is.
 	if directory > maxDirectory || start+directory+endLen != size {
+		return nil, errLayout
+	}
+	// [SECURE]: a 64-bit locator could send zip.Reader to another directory of
+	// any length. Go before 1.27 follows it if the size here is 65535.
+	if before := tail[:len(tail)-endLen]; len(before) >= locatorLen && bytes.HasPrefix(before[len(before)-locatorLen:], []byte(locatorMark)) {
 		return nil, errLayout
 	}
 	z, err := zip.NewReader(r, size)
