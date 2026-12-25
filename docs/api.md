@@ -106,7 +106,7 @@ Look at `source` before you conclude that something did not happen:
 
 | Limit | Value |
 | --- | --- |
-| Memory for events, and the same again for findings | `-max-mib`, by default 128. The oldest are dropped. A flood of events does not push out findings |
+| Memory for events, and the same again for findings | `-max-mib`, by default 128. The oldest are dropped. A flood of events does not push out findings. The process needs more than this: in a test with 300,000 short events it used about 0.5 GB |
 | Input of one evidence check | `-check-max-mib`, by default 64 for all files together. The check runs in the same process and can need about 12 times the size of the files in memory: with 69 MB of short events, each of another agent, the process used 0.8 GB, and 256 MiB can need about 3 GB. Before you raise it, make sure that the host has this memory, and set a memory limit for the container |
 | Page | 1,000 records, or about 8 MiB |
 | Requests at the same time | 16, then 503. A request counts until its answer is written, so clients that read slowly use up these slots, each for up to 30 s |

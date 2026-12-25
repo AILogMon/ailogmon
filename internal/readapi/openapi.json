@@ -885,7 +885,20 @@
           "signature": {
             "type": "object",
             "description": "Signature over the hash.",
-            "properties": {}
+            "properties": {
+              "alg": {
+                "type": "string",
+                "description": "Signature algorithm."
+              },
+              "kid": {
+                "type": "string",
+                "description": "ID of the public key."
+              },
+              "sig": {
+                "type": "string",
+                "description": "The signature, in base64."
+              }
+            }
           }
         }
       },
