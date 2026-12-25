@@ -325,6 +325,34 @@ func TestEventsAsStored(t *testing.T) {
 	}
 }
 
+// The answer has the bytes that the hash covers, also if the text had bytes
+// that were not valid UTF-8. Text that is not as AILogMon writes it does not get out.
+func TestEventBytes(t *testing.T) {
+	x := newFixture(t, nil)
+	// Whether AILogMon writes a bad byte as the escape depends on the Go
+	// version it was built with, so the line is made here.
+	b, err := json.Marshal(event.Event{TenantID: "acme", AgentID: "a", SessionID: "s", EventID: "1", PrevHash: "p", Hash: "h",
+		ObjectiveText: "bad BYTE, good \uFFFD, text \\ufffd <&> \u2028"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := strings.Replace(string(b), "BYTE", `\ufffd`, 1)
+	x.write(`{"type":"event","event":` + stored + "}\n")
+	x.write(`{"type":"event","event":{"tenant_id":"other","tenant_id":"acme","agent_id":"a","session_id":"s2","secret":"\ufffd"}}` + "\n")
+	x.poll()
+	rec := x.do("GET", "/v1/events?session=s", testKey)
+	var p Page
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || len(p.Data) != 1 {
+		t.Fatal(err, len(p.Data))
+	}
+	if string(p.Data[0]) != stored {
+		t.Errorf("got  %s\nwant %s", p.Data[0], stored)
+	}
+	if p := x.page("/v1/events?session=s2"); len(p.Data) != 1 || strings.Contains(string(p.Data[0]), "other") || strings.Contains(string(p.Data[0]), "secret") {
+		t.Errorf("unknown text: %s", p.Data)
+	}
+}
+
 func TestAgents(t *testing.T) {
 	x := newFixture(t, nil)
 	x.add("acme", arn, "s1", detect.SevHigh)
@@ -528,6 +556,67 @@ func TestFileTruncatedOrReplaced(t *testing.T) {
 	}
 }
 
+// When only the older file is replaced, its records stay older than those of
+// the live file, in the answers and when memory is short.
+func TestOlderFileReplaced(t *testing.T) {
+	x := newFixture(t, nil)
+	x.add("acme", "a", "s", detect.SevHigh)
+	x.add("acme", "a", "s", detect.SevHigh)
+	old := x.path + ".1"
+	if err := os.Rename(x.path, old); err != nil {
+		t.Fatal(err)
+	}
+	older, err := os.ReadFile(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.create()
+	x.add("acme", "a", "s", detect.SevHigh)
+	x.srv.store.files = make([]fileState, 2)
+	fs := []*follower{{store: x.srv.store, path: old, file: 0}, {store: x.srv.store, path: x.path, file: 1}}
+	poll := func() { pollAll(context.Background(), x.br, fs) }
+	see := func(want string, resets, unavailable int) {
+		t.Helper()
+		if p := x.page("/v1/findings"); ids(t, p) != want || p.Source.FileResets != resets || p.Source.FilesUnavailable != unavailable {
+			t.Errorf("findings %q, want %q, %+v", ids(t, p), want, p.Source)
+		}
+	}
+	replace := func() {
+		t.Helper()
+		if err := os.WriteFile(old+".new", older, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(old+".new", old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll()
+	see("3 2 1", 0, 0)
+	replace()
+	poll()
+	see("3 2 1", 1, 0)
+	poll()
+	see("3 2 1", 1, 0)
+
+	// The live file is away at that moment: it is read again when it is back.
+	replace()
+	if err := os.Rename(x.path, x.path+".x"); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	see("2 1 3", 2, 1)
+	if err := os.Rename(x.path+".x", x.path); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	see("3 2 1", 2, 0)
+
+	x.srv.store.limit = 1 // only the newest record fits
+	replace()
+	poll()
+	see("3", 3, 0)
+}
+
 func TestFileUnavailable(t *testing.T) {
 	x := newFixture(t, nil)
 	x.add("acme", "a", "s", detect.SevHigh)
@@ -584,6 +673,48 @@ func TestConcurrentLimit(t *testing.T) {
 		if rec := x.do("GET", "/v1/findings", testKey); rec.Code != 200 {
 			t.Errorf("free: %d", rec.Code)
 		}
+	}
+}
+
+// slowWriter is a client that does not read.
+type slowWriter struct {
+	*httptest.ResponseRecorder
+	writing, resume chan struct{}
+}
+
+func (w slowWriter) Write(b []byte) (int, error) {
+	w.writing <- struct{}{}
+	<-w.resume
+	return w.ResponseRecorder.Write(b)
+}
+
+func TestSlowReadersHoldSlots(t *testing.T) {
+	x := newFixture(t, nil)
+	x.poll()
+	w := slowWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	done := make(chan struct{})
+	for range maxConcurrent {
+		go func() {
+			req := httptest.NewRequest("GET", "/v1/findings", nil)
+			req.Header.Set("Authorization", "Bearer "+testKey)
+			own := w
+			own.ResponseRecorder = httptest.NewRecorder()
+			x.srv.ServeHTTP(own, req)
+			done <- struct{}{}
+		}()
+	}
+	for range maxConcurrent {
+		<-w.writing
+	}
+	if rec := x.do("GET", "/v1/findings", testKey); rec.Code != 503 {
+		t.Errorf("while all slots are being written: %d", rec.Code)
+	}
+	close(w.resume)
+	for range maxConcurrent {
+		<-done
+	}
+	if rec := x.do("GET", "/v1/findings", testKey); rec.Code != 200 || len(x.srv.slots) != 0 {
+		t.Errorf("after the writes: %d, %d slots in use", rec.Code, len(x.srv.slots))
 	}
 }
 

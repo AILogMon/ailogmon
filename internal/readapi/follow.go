@@ -61,12 +61,17 @@ type follower struct {
 	tail     []byte // the bytes before offset
 	skipping bool   // inside a line that is too long
 	state    fileState
+	again    bool // read from the start: a file before this one was read again
+	reread   bool // the last poll read from the start again
 }
 
-func (f *follower) reset() {
-	log.Printf("evidence file %q was truncated or replaced: reading it again", f.path)
+func (f *follower) reset(changed bool) {
+	if changed {
+		log.Printf("evidence file %q was truncated or replaced: reading it again", f.path)
+	}
 	f.offset, f.tail, f.skipping, f.state = 0, nil, false, fileState{}
-	f.store.reset(f.file)
+	f.again, f.reread = false, true
+	f.store.forget(f.file, changed)
 }
 
 func (f *follower) advance(b []byte) {
@@ -76,6 +81,7 @@ func (f *follower) advance(b []byte) {
 
 // poll reads what is new. The size of br's buffer limits a line.
 func (f *follower) poll(ctx context.Context, br *bufio.Reader) {
+	f.reread = false
 	err := f.read(ctx, br)
 	if err != nil && !f.state.unavailable && ctx.Err() == nil {
 		log.Printf("evidence file %q cannot be read: %v", f.path, err)
@@ -92,7 +98,7 @@ func (f *follower) read(ctx context.Context, br *bufio.Reader) error {
 	defer h.Close()
 	if f.last != nil {
 		same := os.SameFile(f.last, fi)
-		if same && f.state.loaded && fi.Size() == f.last.Size() && fi.ModTime().Equal(f.last.ModTime()) {
+		if same && !f.again && f.state.loaded && fi.Size() == f.last.Size() && fi.ModTime().Equal(f.last.ModTime()) {
 			return nil
 		}
 		// A file can also be cut and grow again between two polls.
@@ -102,8 +108,8 @@ func (f *follower) read(ctx context.Context, br *bufio.Reader) error {
 				return err
 			}
 		}
-		if !same || fi.Size() < f.offset || !bytes.Equal(tail, f.tail) {
-			f.reset()
+		if changed := !same || fi.Size() < f.offset || !bytes.Equal(tail, f.tail); changed || f.again {
+			f.reset(changed)
 		}
 	}
 	f.last = fi
@@ -139,6 +145,18 @@ func (f *follower) read(ctx context.Context, br *bufio.Reader) error {
 	return ctx.Err()
 }
 
+// pollAll polls the files in their order. Records count as newer the later
+// they are read, so when a file is read again, those after it are too.
+// Otherwise its old records would push out the newest ones.
+func pollAll(ctx context.Context, br *bufio.Reader, fs []*follower) {
+	again := false
+	for _, f := range fs {
+		f.again = f.again || again
+		f.poll(ctx, br)
+		again = again || f.reread
+	}
+}
+
 // Follow reads the evidence files until ctx ends.
 func (s *Server) Follow(ctx context.Context) {
 	br := bufio.NewReaderSize(nil, evidence.DefaultMaxLine)
@@ -146,11 +164,7 @@ func (s *Server) Follow(ctx context.Context) {
 	for i, path := range s.cfg.Evidence {
 		fs[i] = &follower{store: s.store, path: path, file: i}
 	}
-	every(ctx, pollEvery, func() {
-		for _, f := range fs {
-			f.poll(ctx, br)
-		}
-	})
+	every(ctx, pollEvery, func() { pollAll(ctx, br, fs) })
 }
 
 // every calls f now, and again d after each call ended, until ctx ends.

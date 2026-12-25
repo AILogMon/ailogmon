@@ -63,7 +63,7 @@ func api(args []string, ready func(net.Addr)) error {
 	tlsKey := fs.String("tls-key", "", "TLS private key file (PEM)")
 	tlsMin := fs.String("tls-min-version", "1.2", "lowest TLS version accepted: 1.2 or 1.3")
 	maxMiB := fs.Int("max-mib", 128, "memory for events, and the same again for findings, in MiB (1 to 1024); the oldest are dropped")
-	checkMiB := fs.Int64("check-max-mib", 256, "largest total size of the files for the evidence check, in MiB (1 to 65536)")
+	checkMiB := fs.Int64("check-max-mib", 64, "largest total size of the files for the evidence check, in MiB (1 to 65536)")
 	fs.DurationVar(&cfg.CheckEvery, "check-interval", 5*time.Minute, "time between two evidence checks, at least 1s")
 	_ = fs.Parse(args)
 	switch {

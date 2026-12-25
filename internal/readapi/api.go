@@ -116,7 +116,10 @@ var routes = map[string]route{
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	body, err := s.answer(w.Header(), req)
+	body, release, err := s.answer(w.Header(), req)
+	// [SECURE]: a slot is held until the answer is written, so that slow
+	// readers cannot make the process keep more answers than there are slots.
+	defer release()
 	status := http.StatusOK
 	var b []byte
 	if err == nil {
@@ -136,37 +139,40 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(b)
 }
 
-func (s *Server) answer(h http.Header, req *http.Request) (any, error) {
+// answer returns the body for a request. Call release once it is written.
+func (s *Server) answer(h http.Header, req *http.Request) (body any, release func(), err error) {
+	release = func() {}
 	health := req.URL.Path == "/healthz"
 	// [SECURE]: the key comes before anything else, also for unknown paths.
 	key, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if !health && (!ok || subtle.ConstantTimeCompare([]byte(key), []byte(s.cfg.Key)) != 1) {
 		h.Set("WWW-Authenticate", "Bearer")
-		return nil, failure{http.StatusUnauthorized, "unauthorized"}
+		return nil, release, failure{http.StatusUnauthorized, "unauthorized"}
 	}
 	r, ok := routes[req.URL.Path]
 	if !health && !ok {
-		return nil, failure{http.StatusNotFound, "not found"}
+		return nil, release, failure{http.StatusNotFound, "not found"}
 	}
 	if req.Method != http.MethodGet {
 		h.Set("Allow", http.MethodGet)
-		return nil, failure{http.StatusMethodNotAllowed, "only GET is allowed"}
+		return nil, release, failure{http.StatusMethodNotAllowed, "only GET is allowed"}
 	}
 	if health {
-		return map[string]string{"status": "ok"}, nil
+		return map[string]string{"status": "ok"}, release, nil
 	}
 	q, err := parseQuery(req.URL.RawQuery, r.params)
 	if err != nil {
-		return nil, err
+		return nil, release, err
 	}
 	select {
 	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+		release = func() { <-s.slots }
 	default:
 		h.Set("Retry-After", "1")
-		return nil, failure{http.StatusServiceUnavailable, "too many requests at the same time"}
+		return nil, release, failure{http.StatusServiceUnavailable, "too many requests at the same time"}
 	}
-	return r.get(s, q)
+	body, err = r.get(s, q)
+	return body, release, err
 }
 
 // parseQuery refuses everything it does not know, so that a mistyped filter

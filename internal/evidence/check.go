@@ -67,6 +67,12 @@ func (c *Checker) limits(rep *Report) []string {
 	if c.Scope != nil && c.inScope == 0 && c.DecisionIn(c.Scope) {
 		out = append(out, "No session in the files closed in the scope. The scope has only decisions, such as approvals.")
 	}
+	if c.Tenant != "" {
+		if rep.Events+rep.Anchors+rep.Decisions == 0 {
+			out = append(out, "The files have no events, anchors or decisions of this tenant, so nothing was checked for it.")
+		}
+		out = append(out, "Only records that name this tenant are counted. If a record was changed to name another tenant and got a new correct hash, it counts as removed.")
+	}
 	if rep.Decisions > 0 {
 		out = append(out,
 			"The newest decisions, or a whole decision log, can be removed. To find that, compare the last sequence number and head with values noted elsewhere.",
@@ -268,9 +274,11 @@ type Checker struct {
 	// other checks stay the same for all records.
 	Scope *Scope
 	// Tenant, if set, limits the report to this tenant: records of others are
-	// read, because logs span tenants, but not counted or reported. A problem
-	// that cannot be tied to one tenant is reported, without an identity. File
-	// line counts and log positions still cover all tenants.
+	// read, because logs span tenants, but not counted. A contradiction is
+	// reported for any record, without the identity if that is of another
+	// tenant, because whoever changed a record can also have changed its
+	// tenant. What is only incomplete in others is left out. File line counts
+	// and log positions still cover all tenants.
 	Tenant string
 
 	files    []FileSummary
@@ -287,10 +295,11 @@ type Checker struct {
 	issues    []Issue
 	// padded has the lines that hold more than their record, so nobody can say
 	// whose data that is.
-	padded   map[position]bool
-	outside  map[string]*record // anchors outside the scope, by their last event
-	inScope  int                // anchors
-	noEvents int                // anchors outside the scope whose events are not in the files
+	padded     map[position]bool
+	hasRecords map[int]bool       // files with an event, anchor or decision of any tenant
+	outside    map[string]*record // anchors outside the scope, by their last event
+	inScope    int                // anchors
+	noEvents   int                // anchors outside the scope whose events are not in the files
 }
 
 // NewChecker returns an empty Checker.
@@ -303,8 +312,8 @@ func NewChecker() *Checker {
 		decisions: chainSet{kind: "decision", byHash: map[string]*record{}},
 		signed:    map[string]int{},
 		counts:    map[Status]int{},
-		padded:    map[position]bool{},
-		outside:   map[string]*record{},
+		padded:    map[position]bool{}, hasRecords: map[int]bool{},
+		outside: map[string]*record{},
 	}
 }
 
@@ -319,7 +328,12 @@ func (c *Checker) mine(tenant string) bool { return c.Tenant == "" || c.Tenant =
 
 func (c *Checker) issue(st Status, at position, s *sessionState, format string, args ...any) {
 	if s != nil && !c.mine(s.id.tenant) {
-		return
+		// [SECURE]: a record that contradicts others cannot be trusted to say
+		// whose it is. It can be one of this tenant with another name on it.
+		if st != Tampered {
+			return
+		}
+		s = nil
 	}
 	c.counts[st]++
 	if c.counts[st] > MaxIssues {
@@ -463,6 +477,9 @@ func (c *Checker) line(at position, b []byte) {
 	raw := env[body]
 	if raw == nil {
 		return
+	}
+	if body != "finding" {
+		c.hasRecords[at.file] = true
 	}
 	switch body {
 	case "event":
@@ -718,9 +735,12 @@ func (c *Checker) Report() *Report {
 		rep.Findings += f.Findings
 		rep.Decisions += f.Decisions
 		rep.LongLines += f.LongLines
-		if f.Events+f.Anchors+f.Decisions == 0 {
+		if !c.hasRecords[i] {
 			c.issue(Incomplete, position{file: i}, nil, "the file has no evidence records")
 		}
+	}
+	if c.Tenant != "" && rep.Events+rep.Anchors+rep.Decisions == 0 {
+		c.Add(Issue{Status: Incomplete, Message: "the files have no evidence records of this tenant"})
 	}
 	for _, a := range c.agents {
 		if c.mine(a.id.tenant) {
@@ -766,7 +786,9 @@ func (c *Checker) checkAnchors() {
 	for _, a := range c.anchors.list {
 		a.session.agent.Anchors++
 		if c.Scope.covers(a) {
-			c.inScope++
+			if c.mine(a.session.id.tenant) {
+				c.inScope++
+			}
 		} else {
 			c.outside[a.final] = a
 		}
@@ -934,7 +956,9 @@ func (c *Checker) checkMissing() {
 		switch {
 		case !a.eventsMissing:
 		case !c.Scope.covers(a):
-			c.noEvents++
+			if c.mine(a.session.id.tenant) {
+				c.noEvents++
+			}
 		case a.written:
 			c.issue(Tampered, a.position, a.session, "the last event this anchor covers is missing, but the anchor says that its events were written")
 		case a.logID != "":

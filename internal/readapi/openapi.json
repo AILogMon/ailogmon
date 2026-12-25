@@ -1023,7 +1023,7 @@
           },
           "issue_counts": {
             "type": "object",
-            "description": "Problems of each kind.",
+            "description": "Problems of each kind. TAMPERED also counts contradictions in records that name another tenant, because that name can be changed too.",
             "additionalProperties": {
               "type": "integer"
             }

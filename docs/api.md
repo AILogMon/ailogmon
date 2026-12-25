@@ -66,7 +66,7 @@ Only GET. Any other method gives 405.
 - An event without a session has the session `trace:<trace_id>` in the filter.
 - `limit` is 1 to 1,000, by default 100. If there is more, the answer has a `next_cursor`: send it as `cursor` with the same filters. When a file was read again or the API was restarted, an old cursor gives 400. Then start again without one.
 - Findings have one form, AILogMon's own, also if the file holds OCSF records. Their time is then in milliseconds.
-- Events have the fields that this version knows, as they are in the file, so redacted. For events that this version wrote, you can check the `hash`.
+- Events have the fields that this version knows, as they are in the file, so redacted. For events that this version wrote, `data` has the same bytes as the file, so you can check the `hash`. Take the bytes from the answer as they are: if you decode and encode them again, they can differ. If a hash does not match, let `ailogmon verify` on the files decide.
 - An unknown or repeated parameter gives 400.
 
 Errors have the form `{"error":"..."}`: 400, 401, 404, 405, 414 (query over 4 KiB), 431 (long headers, as plain text) or 503 (busy, or not ready).
@@ -81,7 +81,7 @@ Look at `source` before you conclude that something did not happen:
 | `older_records_not_loaded` | Older records did not fit in memory. They are only in the files |
 | `skipped_lines` | Lines that are damaged, longer than 16 MiB or of an unknown kind, of any tenant |
 | `unfinished_lines` | Files whose last line has no end: it is being written, or a crash cut it |
-| `file_resets` | How often a file was found truncated or replaced. AILogMon forgets its records and reads the new file from the start |
+| `file_resets` | How often a file was found truncated or replaced. AILogMon forgets its records and reads the new file from the start. It then also reads the files given after it again, so that the order stays the same |
 | `files_unavailable` | Files that cannot be read now. Records read before stay |
 
 - The API looks for new lines every second.
@@ -96,7 +96,8 @@ Look at `source` before you conclude that something did not happen:
 - A live file is normally `INCOMPLETE`, because open sessions have no anchor yet. `TAMPERED` needs a look: run `ailogmon verify` on the files, which also names the lines.
 - With `-public-key FILE` the signatures are checked. Without it, `signatures_checked` is false.
 - `limits` lists what the check cannot show. Show it together with the result.
-- The counts are of your tenant. A damaged line or a gap in the log that could be of any tenant counts as a problem for each of them.
+- The counts are of your tenant. But a contradiction anywhere in the files, such as a record that does not match its hash or signature, a missing record or a gap in the log, counts in `issue_counts` for every tenant, because a changed record can also have a changed tenant. So `TAMPERED` can come from a record that names another tenant. A line that cannot be read counts for every tenant too.
+- If the files have no events, anchors or decisions of your tenant, the result is `INCOMPLETE`, all counts are 0, and `limits` says so.
 - `NOT_CHECKED` means that a file could not be read or that the files are larger than `-check-max-mib`. Use `ailogmon verify` then.
 - If the decision log does not pass its check, `/v1/decisions` returns no decisions but 503, as `ailogmon decisions` does. The log of the API says why.
 - Decisions have no `log_seq` and `prev_hash` here, because these show how many decisions other tenants have. So you cannot check their hashes from the answer.
@@ -106,9 +107,9 @@ Look at `source` before you conclude that something did not happen:
 | Limit | Value |
 | --- | --- |
 | Memory for events, and the same again for findings | `-max-mib`, by default 128. The oldest are dropped. A flood of events does not push out findings |
-| Input of one evidence check | `-check-max-mib`, by default 256 for all files together. The check runs in the same process and needs several times the size of the files in memory: with 69 MB of short events, each of another agent, the process used 0.8 GB. Lower this on a small host, and set a memory limit for the container |
+| Input of one evidence check | `-check-max-mib`, by default 64 for all files together. The check runs in the same process and can need about 12 times the size of the files in memory: with 69 MB of short events, each of another agent, the process used 0.8 GB, and 256 MiB can need about 3 GB. Before you raise it, make sure that the host has this memory, and set a memory limit for the container |
 | Page | 1,000 records, or about 8 MiB |
-| Requests at the same time | 16, then 503 |
+| Requests at the same time | 16, then 503. A request counts until its answer is written, so clients that read slowly use up these slots, each for up to 30 s |
 | Query and headers | 4 KiB and about 16 KiB |
 | Time | 5 s for the headers, 10 s for the request, 30 s for the answer, 60 s idle |
 

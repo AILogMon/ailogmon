@@ -4,6 +4,7 @@
 package readapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,16 +188,25 @@ func (s *store) setFile(file int, st fileState) {
 	s.files[file] = st
 }
 
-// reset forgets the records of a file that was truncated or replaced.
-func (s *store) reset(file int) {
+// forget drops the records of a file that is read again. changed is true if
+// the file was truncated or replaced.
+func (s *store) forget(file int, changed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.events.removeFile(file)
 	s.findings.removeFile(file)
 	s.epoch = cryptosuite.RandomID()
-	s.resets++
+	if changed {
+		s.resets++
+	}
 	s.files[file] = fileState{}
 }
+
+// plainFFFD returns b with one form of the replacement character. In place of
+// a byte that is not valid UTF-8, encoding/json writes it as an escape or as
+// itself, depending on the Go version. So encoding an event again can give
+// other bytes.
+func plainFFFD(b []byte) []byte { return bytes.ReplaceAll(b, []byte(`\ufffd`), []byte("\uFFFD")) }
 
 // addLine reads one line of an evidence file. Lines that hold no event or
 // finding are counted, unless they are known to be something else.
@@ -228,9 +238,10 @@ func (s *store) addLine(file int, line []byte) {
 				return
 			}
 			r = record{agent: e.AgentID, session: evidence.SessionOf(&e), version: e.AgentVersion, platform: string(e.Platform), time: e.End}
-			// Encoded again, so that only known fields get out. For a line that
-			// AILogMon wrote this gives the same bytes.
-			r.body, err = json.Marshal(e)
+			// Encoded again, so that only known fields get out.
+			if r.body, err = json.Marshal(e); err == nil && bytes.Equal(plainFFFD(r.body), plainFFFD(env.Event)) {
+				r.body = env.Event // the bytes that its hash covers
+			}
 		}
 		s.add(&s.events, file, r, err)
 		return
