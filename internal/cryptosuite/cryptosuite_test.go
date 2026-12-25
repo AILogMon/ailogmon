@@ -78,6 +78,8 @@ func TestSetDigest(t *testing.T) {
 
 type okVerifier struct{ called bool }
 
+func (*okVerifier) KeyIDs() []string { return nil }
+
 func (v *okVerifier) Verify(context.Context, Purpose, string, Signature) error {
 	v.called = true
 	return nil

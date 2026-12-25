@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+{{- /* SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+       SPDX-License-Identifier: BUSL-1.1 */ -}}
+{{- define "total"}}{{if gt .Total (len .Rows)}}<p class="note">The first {{len .Rows}} of {{.Total}} are shown. The files in this pack have all of them.</p>{{end}}{{end}}
+{{- define "counts"}}{{if .Rows}}<table><tbody>{{range .Rows}}<tr><td>{{show .A}}</td><td>{{show .B}}</td><td class="n">{{.N}}</td></tr>{{end}}</tbody></table>{{template "total" .}}{{else}}<p>None.</p>{{end}}{{end}}
+{{- define "keys"}}{{range .}} -public-key FILE{{end}}{{end}}
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Evidence report</title>
+<style>
+body { font: 15px/1.45 sans-serif; color: #111; background: #fff; max-width: 60em; margin: 2em auto; padding: 0 1em; }
+h1, h2, h3 { line-height: 1.2; } h2 { margin-top: 2em; border-bottom: 1px solid #999; }
+table { border-collapse: collapse; width: 100%; margin: .5em 0; }
+th, td { border: 1px solid #bbb; padding: .3em .5em; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+th { overflow-wrap: normal; }
+td.n { text-align: right; width: 6em; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; padding: .6em; }
+.result { border: 4px solid #a00; padding: .5em 1em; } .result.VERIFIED { border-color: #060; }
+.result strong { font-size: 1.5em; } .note { font-style: italic; }
+@media print { body { margin: 0; max-width: none; font-size: 10pt; } tr { break-inside: avoid; } h2, h3 { break-after: avoid; } }
+</style>
+</head>
+<body>
+<h1>Evidence report</h1>
+<div class="result {{.M.Result}}">
+<p><strong>{{.M.Result}}</strong></p>
+{{if eq .M.Result "VERIFIED" -}}
+<p>When this pack was made, every event in the source files matched its hash and had an anchor.{{if .HasDecisions}} Every decision matched its hash.{{end}}</p>
+{{- else if eq .M.Result "TAMPERED" -}}
+<p>The records in the source files contradict each other: one was changed, removed or added{{if .Source.SignaturesChecked}}, or has no valid signature{{end}}. A few faults look the same. Do not rely on this report before you know the reason.</p>
+{{- else if eq .M.Result "UNREADABLE" -}}
+<p>Some lines of the source files could not be read, so they were not checked. This report can lack records.</p>
+{{- else -}}
+<p>Nothing in the source files contradicts, but not everything could be checked. This report can lack records. One cause is a session that was still open in a file in use.</p>
+{{- end}}
+<p>{{if .Source.SignaturesChecked}}The signatures were checked with these keys: {{range .M.PublicKeyIDs}}{{.}} {{end}}{{else}}No signatures were checked. {{.M.SignedRecords}} records have one.{{end}}</p>
+{{if .Problems}}<p>{{.Problems}} problems in the source files: {{len .Selected.Issues}} are listed below for this agent, and {{.OtherProblems}} are about other agents, about no known agent, or not listed. For those, run <code>ailogmon verify</code> on the source files.</p>{{end}}
+</div>
+
+<table><tbody>
+<tr><th>Agent</th><td>{{show .M.Scope.AgentID}}</td></tr>
+<tr><th>Tenant</th><td>{{show .M.Scope.TenantID}}</td></tr>
+<tr><th>Period (UTC)</th><td>from {{with when .M.Scope.From}}{{.}}, inclusive{{else}}the start of the files{{end}}, to {{with when .M.Scope.To}}{{.}}, exclusive{{else}}the end of the files{{end}}. A session belongs to the period in which it was closed.</td></tr>
+<tr><th>Made</th><td>{{when .M.Created}} by {{show .M.Tool}}</td></tr>
+</tbody></table>
+
+{{if .Issues.Rows}}<h3>Problems with records of this agent</h3>
+<p>Files and lines are those of the source files. All periods count.</p>
+<table><thead><tr><th>Result</th><th>Place</th><th>Session</th><th>Problem</th></tr></thead><tbody>
+{{range .Issues.Rows}}<tr><td>{{.Status}}</td><td>{{show .File}}:{{.Line}}</td><td>{{show .SessionID}}</td><td>{{show .Message}}</td></tr>
+{{end}}</tbody></table>{{if gt .Issues.Total (len .Issues.Rows)}}<p class="note">The first {{len .Issues.Rows}} of {{.Issues.Total}} are shown.</p>{{end}}{{end}}
+
+<h3>What the check cannot show</h3>
+<ul>{{range .Source.Limits}}<li>{{.}}</li>{{end}}
+<li>It shows what AILogMon recorded, not that an agent sent all its actions to AILogMon, or that what the agent sent is true.</li></ul>
+<p>This report is not a statement that any law, standard or policy is met.</p>
+
+<h2>Declared profiles</h2>
+{{if .Profiles.Rows}}<table><thead><tr><th>Profile</th><th>Agent version</th><th>Proposed by</th><th>Approved by</th><th>Approved at</th><th>Loaded at</th><th>File</th></tr></thead><tbody>
+{{range .Profiles.Rows}}<tr><td>{{show .ID}}</td><td>{{show .Version}}</td><td>{{show .ProposedBy}}</td><td>{{show .ApprovedBy}}</td><td>{{when .ApprovedAt}}</td><td>{{when .LoadedAt}}</td><td>{{.File}} {{.Status}}</td></tr>
+{{end}}</tbody></table>{{template "total" .Profiles}}
+<p>The names are as the profile says. A record shows when a profile was loaded, not when its use ended. The last one from before the period is listed too.</p>{{else}}<p>No profile was given or recorded.</p>{{end}}
+
+<h2>Activity</h2>
+<p>{{.Selected.Sessions}} sessions closed in the period, with {{.Activity.Events}} events. {{.Activity.Errors}} events ended with an error.</p>
+{{with .Selected}}
+{{if .NoEvents}}<p><b>{{.NoEvents}} of {{.Anchors}} session anchors in the period have no events in the source files.</b></p>{{end}}
+{{if .OpenEvents}}<p><b>Left out: {{.OpenEvents}} events and {{.OpenFindings}} findings of {{.OpenSessions}} sessions that were received in the period but have no anchor.</b> The session was still open, AILogMon crashed, or the anchor was removed.</p>{{end}}
+{{if .LooseFindings}}<p><b>{{.LooseFindings}} findings are listed by their own time, because their event is not in the source files.</b></p>{{end}}
+{{end}}
+<h3>Tools and actions</h3>{{template "counts" .Activity.Tools.List}}
+<h3>Operations</h3>{{template "counts" .Activity.Operations.List}}
+<h3>Data classes</h3>{{template "counts" .Activity.DataClasses.List}}
+<h3>Destinations, as stored (redacted)</h3>{{template "counts" .Activity.Destinations.List}}
+<h3>Errors</h3>{{template "counts" .Activity.Err.List}}
+
+<h2>Findings</h2>
+<p>Findings are not part of the hash chain.</p>
+{{if .Findings.Rows}}<table><tbody>{{range $k, $n := .Activity.Severities}}<tr><td>{{$k}}</td><td class="n">{{$n}}</td></tr>{{end}}</tbody></table>
+<table><thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Class</th><th>Summary</th><th>Session</th></tr></thead><tbody>
+{{range .Findings.Rows}}<tr><td>{{when .Time}}</td><td>{{.Severity}}</td><td>{{show .Rule}}</td><td>{{show .Class}}</td><td>{{show .Summary}}</td><td>{{show .SessionID}}</td></tr>
+{{end}}</tbody></table>{{template "total" .Findings}}{{else}}<p>None.</p>{{end}}
+
+<h2>Approvals</h2>
+{{if not .HasLog}}<p>No decision log was given.</p>
+{{else if .Approvals.Rows}}<table><thead><tr><th>When</th><th>Who</th><th>Why</th><th>What</th></tr></thead><tbody>
+{{range .Approvals.Rows}}<tr><td>{{when .Time}}</td><td>{{show .By}}<br>account: {{show .OSAccount}}</td><td>{{show .Reason}}</td><td>{{show .Action}}<ul>{{range .Items.Rows}}<li>{{show .}}</li>{{end}}</ul>{{template "total" .Items}}</td></tr>
+{{end}}</tbody></table>{{template "total" .Approvals}}
+<p>The name is what the operator typed. Nobody checked it.</p>{{else}}<p>None in the period.</p>{{end}}
+
+<h2>Check this pack yourself</h2>
+<p>You need the <code>ailogmon</code> program{{if or .M.SignedBy .M.PublicKeyIDs}}, and the public keys from a source you trust, not from whoever gave you the pack{{end}}. No server or network is needed.</p>
+<pre>ailogmon verify -pack pack.zip{{if .M.SignedBy}} -public-key FILE{{template "keys" .OtherKeys}}{{end}}</pre>
+<p>This checks that no file was changed, added or removed, and then the records. It also repeats the result above.
+{{if .M.SignedBy}}The pack is signed with the key {{.M.SignedBy}}. Give <code>-public-key</code> once for each key that signed the pack or its records.
+{{else}}<b>The pack is not signed.</b> Whoever can write to it can change a file, this report too, and compute the manifest again.{{end}}</p>
+<p>Or unpack it and check the records alone:</p>
+<pre>ailogmon verify{{template "keys" .M.PublicKeyIDs}} -tenant {{quote .M.Scope.TenantID}} -agent {{quote .M.Scope.AgentID}}{{with when .M.Scope.From}} -from {{.}}{{end}}{{with when .M.Scope.To}} -to {{.}}{{end}} evidence.jsonl
+{{- if .HasDecisions}}
+ailogmon verify{{template "keys" .M.PublicKeyIDs}} decisions.jsonl{{end}}</pre>
+{{if .M.PublicKeyIDs}}<p>Replace each FILE with a public key file. The key IDs: {{range .M.PublicKeyIDs}}{{.}} {{end}}</p>{{end}}
+<p>These commands see only what is in the pack. If the result above is not VERIFIED, they can still print VERIFIED, because the problem is in a record that is not in the pack.</p>
+
+<h3>What is in the pack</h3>
+<ul>
+<li><code>evidence.jsonl</code>: the original lines with the events and findings of this agent and period, and <b>the session anchors of all agents</b> in the same log. Without those, the log chain could not be checked. They show the tenant, agent and session IDs of the other agents, how many events each session had, and when it closed.</li>
+{{if .HasLog}}<li><code>decisions.jsonl</code>: <b>the whole decision log</b>, for the same reason. It also shows decisions about other agents: who approved what and why, with the names of the approved tools and actions.</li>{{end}}
+{{if .Profiles.Rows}}<li><code>profiles/</code>: the declared profiles of this agent, if they were given.</li>{{end}}
+<li><code>manifest.json</code>: the scope, the source files, and the SHA-256 digest of each file.{{if .M.SignedBy}} <code>manifest.sig</code> is its signature.{{end}}</li>
+</ul>
+<h3>Source files</h3>
+<table><tbody>{{range .M.Inputs}}<tr><td>{{show .Name}}</td><td>{{.SHA256}}</td></tr>{{end}}</tbody></table>
+</body>
+</html>

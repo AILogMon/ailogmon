@@ -61,6 +61,9 @@ const (
 // and what was checked.
 func (c *Checker) limits(rep *Report) []string {
 	var out []string
+	if c.Scope != nil {
+		out = append(out, "Only the events in the scope were asked for. If events of an anchor outside it are missing, this is not reported as a problem.")
+	}
 	if rep.Decisions > 0 {
 		out = append(out,
 			"The newest decisions, or a whole decision log, can be removed. To find that, compare the last sequence number and head with values noted elsewhere.",
@@ -153,7 +156,11 @@ type LogSummary struct {
 // Report is the result of a check. File names and identities come from
 // outside, so quote them before printing them to a terminal.
 type Report struct {
-	Result            Status        `json:"result"`
+	Result Status `json:"result"`
+	// Scope is the scope of the check, if there was one, and OutOfScope how
+	// many anchors outside it have no events in the files.
+	Scope             *Scope        `json:"scope,omitempty"`
+	OutOfScope        int           `json:"out_of_scope,omitempty"`
 	Files             []FileSummary `json:"files"`
 	Events            int           `json:"events"`
 	Anchors           int           `json:"anchors"`
@@ -212,7 +219,7 @@ type record struct {
 
 	// Events.
 	receivedAt time.Time
-	covered    bool
+	covered    *record // the anchor that covers it
 	anchor     *record // the anchor that names this event as its last
 
 	// Anchors.
@@ -240,7 +247,9 @@ type chainSet struct {
 
 type findingRef struct {
 	position
-	hash string
+	hash  string
+	agent agentID
+	time  time.Time
 }
 
 // Checker checks evidence files as one set: call Read for each file, then
@@ -252,6 +261,9 @@ type Checker struct {
 	MaxLine int
 	// Verifier, if set, must accept the signature of every anchor and decision.
 	Verifier cryptosuite.Verifier
+	// Scope, if set, says which anchors need their events in the files. All
+	// other checks stay the same for all records.
+	Scope *Scope
 
 	files    []FileSummary
 	agents   map[agentID]*agentState
@@ -265,6 +277,12 @@ type Checker struct {
 	unlogged  int            // anchors without a place in a log
 	counts    map[Status]int
 	issues    []Issue
+	// padded has the lines that hold more than their record, so nobody can say
+	// whose data that is.
+	padded   map[position]bool
+	outside  map[string]*record // anchors outside the scope, by their last event
+	inScope  int                // anchors
+	noEvents int                // anchors outside the scope whose events are not in the files
 }
 
 // NewChecker returns an empty Checker.
@@ -277,6 +295,8 @@ func NewChecker() *Checker {
 		decisions: chainSet{kind: "decision", byHash: map[string]*record{}},
 		signed:    map[string]int{},
 		counts:    map[Status]int{},
+		padded:    map[position]bool{},
+		outside:   map[string]*record{},
 	}
 }
 
@@ -299,6 +319,14 @@ func (c *Checker) issue(st Status, at position, s *sessionState, format string, 
 	c.issues = append(c.issues, is)
 }
 
+// Add adds an issue that the caller found itself.
+func (c *Checker) Add(is Issue) {
+	is.file = -1
+	if c.counts[is.Status]++; c.counts[is.Status] <= MaxIssues {
+		c.issues = append(c.issues, is)
+	}
+}
+
 func (c *Checker) where(r *record) string {
 	return fmt.Sprintf("line %d of %q", r.line, clip(c.files[r.file].Name))
 }
@@ -308,32 +336,9 @@ func (c *Checker) where(r *record) string {
 func (c *Checker) Read(name string, r io.Reader) error {
 	c.files = append(c.files, FileSummary{Name: name})
 	at := position{file: len(c.files) - 1}
-	br := bufio.NewReaderSize(r, 64<<10)
-	var line []byte
-	for {
-		at.line++
-		line = line[:0]
-		tooLong, ended := false, false
-		var err error
-		for !ended && err == nil {
-			var part []byte
-			part, err = br.ReadSlice('\n')
-			ended = err == nil
-			if errors.Is(err, bufio.ErrBufferFull) {
-				err = nil
-			}
-			// [SECURE]: a line is never held beyond MaxLine, so a file
-			// without line breaks cannot exhaust memory.
-			if tooLong = tooLong || len(line)+len(part) > c.MaxLine; !tooLong {
-				line = append(line, part...)
-			}
-		}
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("line %d: %w", at.line, err)
-		}
-		if ended || tooLong || len(line) > 0 {
-			c.files[at.file].Lines++
-		}
+	return eachLine(r, c.MaxLine, func(n int, line []byte, tooLong, ended bool) error {
+		at.line = n
+		c.files[at.file].Lines++
 		text := bytes.TrimSpace(line)
 		switch {
 		case tooLong:
@@ -347,6 +352,40 @@ func (c *Checker) Read(name string, r io.Reader) error {
 		default:
 			c.issue(Unreadable, at, nil, "line is not valid JSON")
 		}
+		return nil
+	})
+}
+
+// eachLine calls fn for each line of r, with its line break. The line is only
+// valid during the call. Of a line longer than limit fn gets only a part.
+func eachLine(r io.Reader, limit int, fn func(n int, line []byte, tooLong, ended bool) error) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var line []byte
+	for n := 1; ; n++ {
+		line = line[:0]
+		tooLong, ended := false, false
+		var err error
+		for !ended && err == nil {
+			var part []byte
+			part, err = br.ReadSlice('\n')
+			ended = err == nil
+			if errors.Is(err, bufio.ErrBufferFull) {
+				err = nil
+			}
+			// [SECURE]: a line is never held beyond the limit, so a file
+			// without line breaks cannot exhaust memory.
+			if tooLong = tooLong || len(line)+len(part) > limit; !tooLong {
+				line = append(line, part...)
+			}
+		}
+		if err != nil && err != io.EOF {
+			return fmt.Errorf("line %d: %w", n, err)
+		}
+		if ended || tooLong || len(line) > 0 {
+			if err := fn(n, line, tooLong, ended); err != nil {
+				return err
+			}
+		}
 		if err == io.EOF {
 			return nil
 		}
@@ -359,6 +398,7 @@ func isKey(m map[string]json.RawMessage, k string) bool { _, ok := m[k]; return 
 func (c *Checker) line(at position, b []byte) {
 	// [SECURE]: decoders keep the last of two equal keys and hide the first.
 	if k, dup := duplicateKey(b); dup {
+		c.padded[at] = true
 		c.issue(Tampered, at, nil, "JSON key %q appears twice in one object", clip(k))
 	}
 	var env map[string]json.RawMessage
@@ -379,11 +419,24 @@ func (c *Checker) line(at position, b []byte) {
 			return
 		}
 		if string(env["class_uid"]) == "2004" && typ == "" { // OCSF Detection Finding
+			f := findingRef{position: at}
 			var u struct {
 				Hash string `json:"ailogmon.event_hash"`
 			}
 			_ = json.Unmarshal(env["unmapped"], &u)
-			c.finding(at, u.Hash)
+			var meta struct {
+				TenantUID string `json:"tenant_uid"`
+			}
+			_ = json.Unmarshal(env["metadata"], &meta)
+			var agents []struct{ UID string }
+			_ = json.Unmarshal(env["resources"], &agents)
+			var ms int64
+			_ = json.Unmarshal(env["time"], &ms)
+			f.hash, f.agent.tenant, f.time = u.Hash, meta.TenantUID, time.UnixMilli(ms)
+			if len(agents) == 1 {
+				f.agent.agent = agents[0].UID
+			}
+			c.finding(f)
 			return
 		}
 		c.issue(Incomplete, at, nil, "not a record that this version of AILogMon knows")
@@ -391,6 +444,7 @@ func (c *Checker) line(at position, b []byte) {
 	}
 	// The hash covers only the record inside, so nothing may sit beside it.
 	if len(env) != 2 || !isKey(env, body) {
+		c.padded[at] = true
 		c.issue(Tampered, at, nil, "a %q line must hold the keys \"type\" and %q and no other", typ, body)
 	}
 	raw := env[body]
@@ -438,16 +492,19 @@ func (c *Checker) line(at position, b []byte) {
 		c.add(&c.decisions, r)
 	case "finding":
 		var f struct {
-			Hash string `json:"event_hash"`
+			Hash   string    `json:"event_hash"`
+			Tenant string    `json:"tenant_id"`
+			Agent  string    `json:"agent_id"`
+			Time   time.Time `json:"time"`
 		}
 		_ = json.Unmarshal(raw, &f)
-		c.finding(at, f.Hash)
+		c.finding(findingRef{at, f.Hash, agentID{f.Tenant, f.Agent}, f.Time})
 	}
 }
 
-func (c *Checker) finding(at position, hash string) {
-	c.files[at.file].Findings++
-	c.findings = append(c.findings, findingRef{at, hash})
+func (c *Checker) finding(f findingRef) {
+	c.files[f.file].Findings++
+	c.findings = append(c.findings, f)
 }
 
 func (c *Checker) session(tenant, agent, sess string) *sessionState {
@@ -525,6 +582,8 @@ func (c *Checker) content(r *record, raw []byte, known map[string]bool, emptyHas
 		if known[k] {
 			continue
 		}
+		// A good hash shows that a newer version wrote the field.
+		c.padded[r.position] = c.padded[r.position] || r.bad
 		st, why := Incomplete, "is not known to this version of AILogMon"
 		for f := range known {
 			if strings.EqualFold(f, k) {
@@ -620,6 +679,12 @@ func (c *Checker) Report() *Report {
 			c.issue(Incomplete, f.position, nil, "finding: its event is not in the files")
 		}
 	}
+	if c.Scope != nil {
+		rep.Scope, rep.OutOfScope = c.Scope, c.noEvents
+		if c.inScope == 0 {
+			c.Add(Issue{Status: Incomplete, Message: "no anchor in the files is in the scope, so no events were asked for: check the tenant, agent and period"})
+		}
+	}
 	for i, f := range c.files {
 		rep.Events += f.Events
 		rep.Anchors += f.Anchors
@@ -671,6 +736,11 @@ func (c *Checker) Report() *Report {
 func (c *Checker) checkAnchors() {
 	for _, a := range c.anchors.list {
 		a.session.agent.Anchors++
+		if c.Scope.covers(a) {
+			c.inScope++
+		} else {
+			c.outside[a.final] = a
+		}
 		if a.start {
 			a.session.agent.Starts++
 		}
@@ -697,11 +767,15 @@ func (c *Checker) checkAnchors() {
 		}
 		n, segment, whole := 0, 0, false
 		// covered stops the walk at a fork or cycle, which link reported.
-		for !r.covered {
-			r.covered = true
+		for r.covered == nil {
+			r.covered = a
 			n++
 			if r.parent == nil {
 				whole = r.start // else a missing event, reported by checkEvents
+				if before := c.outside[r.prev]; r.missing && before != nil && before.session == r.session {
+					// The events before it belong to an anchor outside the scope.
+					whole, segment, r.missing = true, before.segment+1, false
+				}
 				break
 			}
 			if before := r.parent.anchor; before != nil {
@@ -773,13 +847,13 @@ func (c *Checker) checkEvents() {
 			// crash or a live file can lack an event while any number of later
 			// ones are written. An anchor closes that gap: it is written only
 			// after its session was idle or the server stopped.
-			if e.covered {
+			if e.covered != nil {
 				c.issue(Tampered, e.position, s, "the event before this one is missing")
 			} else {
 				c.issue(Incomplete, e.position, s, "the event before this one is missing, and no anchor follows: removed, or not written yet at a crash or in a live file")
 			}
 		}
-		if e.covered {
+		if e.covered != nil {
 			s.agent.AnchoredEvents++
 			continue
 		}
@@ -820,6 +894,8 @@ func (c *Checker) checkMissing() {
 	for _, a := range c.anchors.list {
 		switch {
 		case !a.eventsMissing:
+		case !c.Scope.covers(a):
+			c.noEvents++
 		case a.written:
 			c.issue(Tampered, a.position, a.session, "the last event this anchor covers is missing, but the anchor says that its events were written")
 		case a.logID != "":

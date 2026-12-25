@@ -27,6 +27,7 @@ import (
 
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/evidence"
+	"github.com/AILogMon/ailogmon/internal/pack"
 )
 
 var verifyExit = map[evidence.Status]int{evidence.Verified: 0, evidence.Tampered: 1, evidence.Unreadable: 2, evidence.Incomplete: 3}
@@ -38,12 +39,21 @@ func verifyCmd(args []string, stdout, stderr io.Writer) int {
 	asJSON := fset.Bool("json", false, "print the report as JSON")
 	maxLine := fset.Int("max-line", evidence.DefaultMaxLine>>20, "longest line to read, in MiB (1 to 1024)")
 	keyFiles := publicKeyFlag(fset)
+	packFile := fset.String("pack", "", "check this evidence `file` from ailogmon pack, and nothing else")
+	var scope evidence.Scope
+	fset.StringVar(&scope.TenantID, "tenant", "", "ask for the events of this tenant only")
+	fset.StringVar(&scope.AgentID, "agent", "", "ask for the events of this agent only")
+	periodFlags(fset, &scope)
 	fset.Usage = func() {
 		fmt.Fprint(stderr, `usage: ailogmon verify [flags] FILE...
+       ailogmon verify -pack FILE [-public-key FILE]... [-json]
 
 Checks the evidence that serve or import wrote with -out FILE -events, and
 decision logs (see ailogmon decisions). It
 needs only the files, and the public key if they are signed. Give all files of a log together, in any order.
+
+With -tenant, -agent, -from or -to, session anchors outside this scope need no
+events in the files. Their hashes, links and signatures are still checked.
 
 exit code:
   0  VERIFIED    every event in the files matches its hash and has an anchor,
@@ -62,7 +72,8 @@ exit code:
 		}
 		return 2
 	}
-	if fset.NArg() == 0 || *maxLine < 1 || *maxLine > 1024 {
+	scoped := scope != evidence.Scope{}
+	if (fset.NArg() == 0) != (*packFile != "") || *packFile != "" && scoped || !validPeriod(scope, stderr) || *maxLine < 1 || *maxLine > 1024 {
 		fset.Usage()
 		return 2
 	}
@@ -81,22 +92,40 @@ exit code:
 		return fail(path, err)
 	}
 	c.Verifier = v
+	if scoped {
+		c.Scope = &scope
+	}
+	if *packFile != "" {
+		rep, info, err := checkPack(*packFile, v, c.MaxLine)
+		if err != nil {
+			return fail(*packFile, err)
+		}
+		return printReport(stdout, stderr, *asJSON, rep, info)
+	}
 	for _, path := range fset.Args() {
 		if err := readEvidence(c, path); err != nil {
 			return fail(path, err)
 		}
 	}
-	rep := c.Report()
+	return printReport(stdout, stderr, *asJSON, c.Report(), nil)
+}
+
+// printReport prints the result of a check and returns the exit code. info is
+// nil if it was not the check of a pack.
+func printReport(stdout, stderr io.Writer, asJSON bool, rep *evidence.Report, info *pack.Info) int {
 	var out []byte
-	if *asJSON {
-		b, err := json.MarshalIndent(rep, "", "  ")
+	if asJSON {
+		b, err := json.MarshalIndent(struct {
+			*evidence.Report
+			Pack *pack.Info `json:"pack,omitempty"`
+		}{rep, info}, "", "  ")
 		if err != nil {
 			fmt.Fprintln(stderr, "ailogmon:", err)
 			return 2
 		}
 		out = append(asciiJSON(b), '\n')
 	} else {
-		out = verifyText(rep)
+		out = verifyText(rep, info)
 	}
 	if _, err := stdout.Write(out); err != nil {
 		fmt.Fprintln(stderr, "ailogmon:", err)
@@ -140,9 +169,16 @@ func readEvidence(c *evidence.Checker, path string) error {
 	return c.Read(path, f)
 }
 
-func verifyText(rep *evidence.Report) []byte {
+func verifyText(rep *evidence.Report, info *pack.Info) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%s\n\n", rep.Result)
+	if info != nil {
+		packText(&b, info)
+	}
+	if s := rep.Scope; s != nil {
+		fmt.Fprintf(&b, "Only a scope was checked: %s. %d anchors outside it have no events in the files; only their hashes, links and signatures were checked.\n",
+			scopeText(*s), rep.OutOfScope)
+	}
 	fmt.Fprintf(&b, "%d events, %d anchors, %d findings (%d without their event)\n", rep.Events, rep.Anchors, rep.Findings, rep.UnmatchedFindings)
 	if rep.LongLines > 0 {
 		fmt.Fprintf(&b, "%d lines were too long to read, so a record next to one can look removed. Try a larger -max-line.\n", rep.LongLines)

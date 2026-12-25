@@ -59,6 +59,15 @@ go run ./cmd/ailogmon verify evidence.jsonl
 
 Each `ailogmon baseline approve` needs `-by` and `-reason`, and is recorded in a hash-linked decision log together with the declared profiles in use. `ailogmon decisions` prints it. See [docs/approvals.md](docs/approvals.md), also for what it does not prove.
 
+### Give an auditor the evidence of one agent
+
+```sh
+ailogmon pack -agent AGENT -from 2026-10-01 -to 2027-01-01 -out pack.zip evidence.jsonl
+ailogmon verify -pack pack.zip
+```
+
+The zip file has a report to read and the original records, so that somebody else can check them again. It also shows the IDs of the other agents in the log. See [docs/evidence-pack.md](docs/evidence-pack.md).
+
 ### Tests
 
 ```sh
@@ -69,13 +78,14 @@ To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC
 
 | Package | Role |
 | --- | --- |
-| `cmd/ailogmon` | The `serve`, `import`, `verify`, `keygen`, `baseline`, `decisions` and `health` commands |
+| `cmd/ailogmon` | The `serve`, `import`, `verify`, `pack`, `keygen`, `baseline`, `decisions` and `health` commands |
 | `internal/receiver` | OTLP/gRPC and OTLP/HTTP (protobuf and JSON) trace receiver; the API key sets the tenant |
 | `internal/otlpfile` | Reads OTLP JSON and protobuf trace files, and AgentCore span records exported from CloudWatch Logs |
 | `internal/connector/cwlogs` | Pulls AgentCore spans from CloudWatch Logs |
 | `internal/mapping` | OTLP spans to normalized events; AgentCore resource-attribute enrichment |
 | `internal/profile` | Declared profiles (one per agent version, immutable) |
 | `internal/evidence` | Per-session hash chain; each closed session is anchored in a per-agent chain and in one log over all agents and runs, signed if you give a key; the decision log; checks evidence files ([docs/evidence.md](docs/evidence.md)) |
+| `internal/pack` | Makes and checks evidence packs ([docs/evidence-pack.md](docs/evidence-pack.md)) |
 | `internal/detect` | Observed-vs-declared rules and first-seen tools |
 | `internal/baseline` | Learned per-agent baseline: new tools, actions, destinations, sequences and rate spikes ([docs/baseline.md](docs/baseline.md)) |
 | `internal/pipeline` | Wires the steps together in one process |
