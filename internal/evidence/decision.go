@@ -22,7 +22,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 )
@@ -59,6 +62,29 @@ type Decision struct {
 	Signature *cryptosuite.Signature `json:"signature,omitempty"`
 }
 
+// printableError is an error whose text is safe on a terminal.
+type printableError struct {
+	text string
+	err  error
+}
+
+func (e *printableError) Error() string { return e.text }
+func (e *printableError) Unwrap() error { return e.err }
+
+// logError names the decision log in err. Its path can come from outside, and
+// the errors of package os repeat it, so the whole text is escaped.
+func logError(path string, err error) error {
+	var b strings.Builder
+	for _, r := range fmt.Sprintf("decision log %s: %v", path, err) {
+		if r == '\n' || unicode.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+		}
+	}
+	return &printableError{b.String(), err}
+}
+
 // Lock keeps other processes that call it away from the file at path until it
 // is closed. If one has the lock, the error is ErrStateInUse.
 func Lock(path string) (io.Closer, error) { return lockFile(path + ".lock") }
@@ -80,7 +106,7 @@ var errNotUndone = errors.New("the failed write could not be undone")
 func OpenDecisionLog(path string, signer cryptosuite.Signer) (*DecisionLog, error) {
 	lock, err := Lock(path)
 	if err != nil {
-		return nil, fmt.Errorf("decision log %s: %w", path, err)
+		return nil, logError(path, err)
 	}
 	records, err := ReadDecisions(path, nil)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -100,7 +126,7 @@ func (l *DecisionLog) Records() []Decision { return l.records }
 func (l *DecisionLog) Append(d Decision) (err error) {
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("decision log %s: %w", l.path, err)
+			err = logError(l.path, err)
 		}
 	}()
 	if l.broken != nil {
@@ -156,7 +182,7 @@ func appendLine(path string, line []byte) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, f.Close()) }()
+	defer f.Close() // after a good sync, a failed close loses nothing
 	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
@@ -193,7 +219,7 @@ func appendLine(path string, line []byte) (err error) {
 func ReadDecisions(path string, v cryptosuite.Verifier) (_ []Decision, err error) {
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("decision log %s: %w", path, err)
+			err = logError(path, err)
 		}
 	}()
 	f, err := openRegular(path)

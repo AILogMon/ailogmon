@@ -301,3 +301,18 @@ func TestProfileInUse(t *testing.T) {
 		t.Fatalf("the damaged log changed: %q %v", b, err)
 	}
 }
+
+// A file name can come from outside, so no error may print it as it is.
+func TestDecisionLogNameIsPrintable(t *testing.T) {
+	path := pendingBaseline(t)
+	log := filepath.Join(filepath.Dir(path), "none\x1b[2J", "d")
+	_, readErr := history("-decision-log", log)
+	for name, err := range map[string]error{
+		"decisions": readErr,
+		"approve":   approve(path, "-by", "b", "-reason", "r", "-decision-log", log, "-all"),
+	} {
+		if err == nil || strings.Contains(err.Error(), "\x1b") {
+			t.Errorf("%s: %q", name, err)
+		}
+	}
+}
