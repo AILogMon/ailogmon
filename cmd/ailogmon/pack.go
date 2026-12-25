@@ -13,13 +13,16 @@ package main
 // Created       : 2026-12-25
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
@@ -174,12 +177,7 @@ func writePack(o pack.Options, out, profiles, decisionLog, signingKey string, ke
 	if err != nil {
 		return "", err
 	}
-	root, err := os.OpenRoot(filepath.Dir(out))
-	if err != nil {
-		return "", err
-	}
-	defer root.Close()
-	err = createWith(root, filepath.Base(out), 0o600, func(f *os.File) error {
+	err = publish(out, func(f *os.File) error {
 		if err := p.Write(f); err != nil {
 			return err
 		}
@@ -197,6 +195,45 @@ func writePack(o pack.Options, out, profiles, decisionLog, signingKey string, ke
 		return "", fmt.Errorf("%s exists already, and is not replaced", out)
 	}
 	return p.Source.Result, err
+}
+
+// publish makes a new file at path with what write puts into it. The file gets
+// this name only when it is complete. If write fails, or SIGINT or SIGTERM
+// stops it, nothing is left.
+func publish(path string, write func(*os.File) error) error {
+	// Link below finds this out too, but only after all the work.
+	if _, err := os.Lstat(path); err == nil {
+		return fs.ErrExist
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	f, err := os.CreateTemp(filepath.Dir(path), "ailogmon-pack-*.tmp") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	done := make(chan error, 1)
+	go func() {
+		err := write(f)
+		if err == nil {
+			err = f.Sync()
+		}
+		done <- err
+	}()
+	select {
+	case err = <-done:
+	case <-ctx.Done(): // write fails at its next use of f, which is closed now
+	}
+	cerr := f.Close()
+	if ctx.Err() != nil {
+		return errors.New("interrupted, so no pack was written")
+	}
+	if err = errors.Join(err, cerr); err != nil {
+		return err
+	}
+	// [SECURE]: a hard link appears with its full content, and fails if the
+	// name is taken, also by a link.
+	return os.Link(f.Name(), path)
 }
 
 func checkPack(path string, v cryptosuite.Verifier, maxLine int) (*evidence.Report, *pack.Info, error) {

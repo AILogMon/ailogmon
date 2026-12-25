@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -478,11 +479,58 @@ func TestOCSFFinding(t *testing.T) {
 func TestShellQuote(t *testing.T) {
 	for in, want := range map[string]string{
 		"a": "'a'", "a b;$(x)`y`": "'a b;$(x)`y`'", "it's": `'it'\''s'`, `a\x"`: `'a\x"'`,
-		"\x1b'\"": `$'\x1b\'\"'`, "\u202e": `$'\u202e'`,
+		"\x1b'\"\\": `$'\x1b\'"\\'`, "\u202e": `$'\xe2\x80\xae'`, "\x1bfg1": `$'\x1b\x66g1'`,
 	} {
 		if got := shellQuote(in); got != want {
 			t.Errorf("%q: %s, want %s", in, got, want)
 		}
+	}
+}
+
+// A shell without a UTF-8 locale, as in most containers, must get the same
+// bytes: bash leaves \u202e in $'...' as it is there.
+func TestShellQuoteInAnyLocale(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	for _, in := range []string{"a\nb", "it's", "caf\u00e9", "caf\u00e9\n1", "a\u202eb", "\U000e0001", "\x1bfa1\\'\"x"} {
+		for _, locale := range []string{"C", "C.UTF-8"} {
+			cmd := exec.Command(bash, "-c", "printf %s "+shellQuote(in))
+			cmd.Env = append(os.Environ(), "LC_ALL="+locale)
+			if got, err := cmd.Output(); err != nil || string(got) != in {
+				t.Errorf("LC_ALL=%s, %s: got %q, want %q, %v", locale, shellQuote(in), got, in, err)
+			}
+		}
+	}
+}
+
+func TestReportTables(t *testing.T) {
+	o := source(t, nil)
+	change(t, &o.Evidence[0], func(s string) string {
+		for _, f := range []string{`"rule":"last","severity":"info"`, `"rule":"first","severity":"critical"`, `"rule":"` + strings.Repeat("x", maxWord+1) + `","severity":"medium"`} {
+			s += `{"type":"finding","finding":{"time":"2026-03-02T00:00:00Z","tenant_id":"t","agent_id":"a",` + f + "}}\n"
+		}
+		return s
+	})
+	_, b := build(t, o)
+	report := body(t, b, reportName)
+	at := 0
+	for _, sev := range severities {
+		i := strings.Index(report[at:], `<tr><td colspan="2">`+sev+`</td><td class="n">1</td></tr>`)
+		if i < 0 {
+			t.Fatalf("%s is missing or not in order", sev)
+		}
+		at += i
+	}
+	for _, want := range []string{`<td colspan="2">execute_tool</td><td class="n">`, `<td colspan="2">class-a</td><td class="n">`, `<td colspan="2">timeout</td><td class="n">`,
+		`<td>read</td><td class="n">`, "<td>first</td>", `<td class="id">` + strings.Repeat("x", maxWord+1) + "</td>"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report does not have %s", want)
+		}
+	}
+	if strings.Contains(report, `<td></td><td class="n">`) {
+		t.Error("an empty column")
 	}
 }
 
@@ -619,6 +667,37 @@ func TestCheckLayout(t *testing.T) {
 	endComment := append(bytes.Clone(b), "note"...)
 	le.PutUint16(endComment[len(b)-2:], 4)
 
+	// The same directory again after other data, with an end record that is
+	// right for it. The files before are as Write wrote them.
+	again := func(directory []byte) []byte {
+		out := append(bytes.Clone(b), "hidden"...)
+		start := len(out)
+		end := bytes.Clone(b[len(b)-endLen:])
+		le.PutUint32(end[12:], uint32(len(directory)))
+		le.PutUint32(end[16:], uint32(start))
+		return append(append(out, directory...), end...)
+	}
+	entriesAt := b[directory : len(b)-endLen]
+	firstEnd := 46 + int(le.Uint16(entriesAt[28:]))
+	// field returns the directory with more data after its first entry, whose
+	// length is in the two bytes at.
+	field := func(at int, data string) []byte {
+		out := append(append(bytes.Clone(entriesAt[:firstEnd]), data...), entriesAt[firstEnd:]...)
+		le.PutUint16(out[at:], uint16(len(data)))
+		return out
+	}
+	// Go before 1.27 reads 64-bit records if the size of the directory is
+	// 65535. They point to the first directory.
+	wide := append(bytes.Clone(b), make([]byte, 1<<16)...)
+	end64 := len(wide)
+	wide = append(wide, "PK\x06\x06\x2c\x00\x00\x00\x00\x00\x00\x00\x2d\x00\x2d\x00\x00\x00\x00\x00\x00\x00\x00\x00"...)
+	for _, n := range []int{len(entries), len(entries), len(entriesAt), directory} {
+		wide = le.AppendUint64(wide, uint64(n))
+	}
+	wide = le.AppendUint64(append(wide, "PK\x06\x07\x00\x00\x00\x00"...), uint64(end64))
+	wide = append(wide, "\x01\x00\x00\x00PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00"...)
+	wide = append(le.AppendUint32(wide, uint32(len(wide)-16-65535)), 0, 0)
+
 	// The first entry as a raw one, with data after the end of the compressed one.
 	var trailing bytes.Buffer
 	z := zip.NewWriter(&trailing)
@@ -660,6 +739,10 @@ func TestCheckLayout(t *testing.T) {
 		"comment":                 endComment,
 		"data after the end":      append(bytes.Clone(b), "note"...),
 		"data after deflate":      trailing.Bytes(),
+		"second directory":        again(entriesAt),
+		"second with extra field": again(field(30, "xx\x01\x00!")),
+		"second with comment":     again(field(32, "note")),
+		"64-bit records":          wide,
 		"data beside directory":   insertBeforeEnd(b, []byte("note")),
 		"comment of an entry":     zipped(func(_ *zip.Writer, i int, h *zip.FileHeader) { h.Comment = strings.Repeat("x", i%2) }),
 		"extra field":             zipped(func(_ *zip.Writer, i int, h *zip.FileHeader) { h.Extra = []byte("xx\x01\x00!")[:5*(i%2)] }),

@@ -16,6 +16,7 @@ import (
 	"cmp"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"io"
 	"maps"
@@ -34,6 +35,7 @@ import (
 const (
 	maxRows = 200 // of each list in the report
 	maxShow = 500 // bytes of each text in the report
+	maxWord = 24  // bytes of a word that is not broken in a table
 )
 
 //go:embed report.html
@@ -41,7 +43,7 @@ var reportHTML string
 
 // [SECURE]: html/template escapes every value for its place in the page.
 var reportTemplate = template.Must(template.New(reportName).Funcs(template.FuncMap{
-	"show": show, "when": when, "quote": shellQuote,
+	"show": show, "when": when, "quote": shellQuote, "long": long,
 }).Parse(reportHTML))
 
 // show makes a text from a file safe to read: no control characters, or ones
@@ -57,6 +59,12 @@ func show(s string) string {
 	return s + cut
 }
 
+// long says whether s, as show returns it, has a word, such as an ID, that must be broken to fit in
+// a table column. Other words are not broken.
+func long(s string) bool {
+	return slices.ContainsFunc(strings.Fields(show(s)), func(w string) bool { return len(w) > maxWord })
+}
+
 func when(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -65,11 +73,26 @@ func when(t time.Time) string {
 }
 
 // shellQuote returns s as one argument for a POSIX shell, or for bash if s
-// has characters that cannot be printed.
+// has characters that cannot be printed. Then all bytes outside ASCII become
+// \xNN, because bash knows \uNNNN only in a UTF-8 locale.
 func shellQuote(s string) string {
 	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
-		q := strconv.QuoteToASCII(s)
-		return "$'" + strings.ReplaceAll(q[1:len(q)-1], "'", `\'`) + "'"
+		var q strings.Builder
+		escaped := false // the last byte is \xNN
+		for _, c := range []byte(s) {
+			switch {
+			// Some shells read more than two digits after \x.
+			case c < ' ' || c > '~' || escaped && strings.IndexByte("0123456789abcdefABCDEF", c) >= 0:
+				fmt.Fprintf(&q, `\x%02x`, c)
+				escaped = true
+				continue
+			case c == '\'' || c == '\\':
+				q.WriteByte('\\')
+			}
+			q.WriteByte(c)
+			escaped = false
+		}
+		return "$'" + q.String() + "'"
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -167,6 +190,17 @@ func (a *activity) finding(f detect.Finding) {
 	f.Severity = detect.Severity(sev)
 	a.Severities[sev]++
 	a.findings = append(a.findings, f)
+}
+
+// SeverityCounts returns the number of findings by severity, worst first.
+func (a *activity) SeverityCounts() list[count] {
+	var rows []count
+	for _, sev := range append(slices.Clone(severities), "other") {
+		if n := a.Severities[sev]; n > 0 {
+			rows = append(rows, count{A: sev, N: n})
+		}
+	}
+	return cut(rows)
 }
 
 // Findings returns the worst ones first, then by time.

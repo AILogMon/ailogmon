@@ -96,7 +96,7 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkLayout(r, z.File); errors.Is(err, errLayout) {
+	if err := checkLayout(r, size, z.File); errors.Is(err, errLayout) {
 		problem(evidence.Tampered, "", "%v", err)
 	} else if err != nil {
 		return nil, nil, err

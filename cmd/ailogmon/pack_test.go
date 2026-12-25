@@ -6,14 +6,18 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
+	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,6 +224,86 @@ func TestCreateWithFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "f")); !os.IsNotExist(err) {
 		t.Fatal("a partial file is left", err)
+	}
+}
+
+func TestPublish(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pack.zip")
+	files := func() (names []string) {
+		t.Helper()
+		found, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range found {
+			names = append(names, f.Name())
+		}
+		return names
+	}
+	half := func(f *os.File) error {
+		if _, err := f.WriteString("half"); err != nil {
+			return err
+		}
+		if got := files(); len(got) != 1 || !strings.HasSuffix(got[0], ".tmp") {
+			return fmt.Errorf("files while writing: %q", got)
+		}
+		return nil
+	}
+
+	if err := publish(path, func(f *os.File) error { return errors.Join(half(f), io.ErrShortWrite) }); err == nil || err.Error() != io.ErrShortWrite.Error() {
+		t.Errorf("write error: %v", err)
+	}
+	if got := files(); len(got) > 0 {
+		t.Errorf("left after an error: %q", got)
+	}
+
+	// A signal while write still works. Without a handler it ends this test.
+	if runtime.GOOS != "windows" { // which cannot send one to a process
+		self, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+			never := make(chan struct{})
+			err := publish(path, func(f *os.File) error {
+				if err := errors.Join(half(f), self.Signal(sig)); err != nil {
+					return err
+				}
+				<-never
+				return nil
+			})
+			close(never)
+			if err == nil || !strings.Contains(err.Error(), "interrupted") {
+				t.Errorf("%v: %v", sig, err)
+			}
+			if got := files(); len(got) > 0 {
+				t.Errorf("left after %v: %q", sig, got)
+			}
+		}
+	}
+
+	// Somebody else takes the name while write works.
+	if err := publish(path, func(f *os.File) error {
+		return errors.Join(half(f), os.WriteFile(path, []byte("other"), 0o600))
+	}); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("taken name: %v", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "other" || len(files()) != 1 {
+		t.Errorf("the other file: %q %v, files %q", b, err, files())
+	}
+	if err := publish(path, func(*os.File) error { t.Error("work for nothing"); return nil }); !errors.Is(err, fs.ErrExist) {
+		t.Error(err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(path, half); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "half" || len(files()) != 1 {
+		t.Errorf("%q %v, files %q", b, err, files())
 	}
 }
 

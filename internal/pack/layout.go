@@ -100,8 +100,8 @@ func number(n int64) []byte {
 
 // checkLayout returns errLayout if there is a byte in the zip file that Write
 // would not have written for these entries, apart from their compressed data.
-// The files are from openZip, so nothing follows the end record.
-func checkLayout(r io.ReaderAt, files []*zip.File) error {
+// size is that of the whole file.
+func checkLayout(r io.ReaderAt, size int64, files []*zip.File) error {
 	le := binary.LittleEndian
 	at := int64(0)
 	is := func(want []byte) error {
@@ -148,5 +148,14 @@ func checkLayout(r io.ReaderAt, files []*zip.File) error {
 	end = append(append(end, count...), count...)
 	end = append(end, number(int64(len(directory)))...)
 	end = append(append(end, number(at)...), 0, 0)
-	return is(append(directory, end...))
+	if err := is(append(directory, end...)); err != nil {
+		return err
+	}
+	// [SECURE]: openZip saw an end record at the end of the file, but not
+	// that it is this one. A second directory further on can list the same
+	// entries, with other data before it.
+	if at != size {
+		return errLayout
+	}
+	return nil
 }

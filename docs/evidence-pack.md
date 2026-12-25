@@ -13,6 +13,8 @@ Give all evidence files of a log together. `-tenant` is `default` if you leave i
 
 `pack` first checks the source files as `ailogmon verify` does, and has the same [exit codes](evidence.md#results). It writes the pack also if the result is not `VERIFIED`, and the report shows the result first. If it cannot write a pack, for example because the agent has no records in the period or the output file exists, it prints an error and the exit code is 2.
 
+The pack gets its name only when it is complete. Until then it is a file `ailogmon-pack-*.tmp` in the same directory, which `pack` removes if it fails or is stopped with SIGINT (Ctrl-C) or SIGTERM. After SIGKILL or a power failure this file can stay. It holds evidence, so delete it. The directory must be on a file system with hard links.
+
 ## What is in it
 
 | File | Content |
@@ -40,7 +42,9 @@ The source files are checked as a whole, so an open session of any agent makes t
 
 ## Check a pack
 
-`ailogmon verify -pack pack.zip` checks that no file was changed, added or removed, and then the records. It unpacks nothing to disk. If the source files were not `VERIFIED` when the pack was made, the result is not `VERIFIED` either. Do not repack the zip file: only the exact layout that `pack` writes is accepted, so that nothing can hide between the files. Any other zip file is `TAMPERED`.
+`ailogmon verify -pack pack.zip` checks that no file was changed, added or removed, and then the records. It unpacks nothing to disk. If the source files were not `VERIFIED` when the pack was made, the result is not `VERIFIED` either. Do not repack the zip file: only the exact layout that `pack` writes is accepted, so no data can be hidden before, between or after the files. Any other zip file is `TAMPERED`.
+
+One place is left: `verify` checks what the compressed data of a file unpacks to, not how it was compressed. The same content can be compressed in more than one way, and compressed data has some unused bits. Somebody can hide data there without a change to the content of any file.
 
 The report also has the commands to check the unpacked files. They use the [scope](evidence.md#check-one-agent-or-period) of the pack.
 

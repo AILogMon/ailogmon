@@ -3,7 +3,8 @@
 {{- /* SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
        SPDX-License-Identifier: BUSL-1.1 */ -}}
 {{- define "total"}}{{if gt .Total (len .Rows)}}<p class="note">The first {{len .Rows}} of {{.Total}} are shown. The files in this pack have all of them.</p>{{end}}{{end}}
-{{- define "counts"}}{{if .Rows}}<table><tbody>{{range .Rows}}<tr><td>{{show .A}}</td><td>{{show .B}}</td><td class="n">{{.N}}</td></tr>{{end}}</tbody></table>{{template "total" .}}{{else}}<p>None.</p>{{end}}{{end}}
+{{- define "td"}}<td{{if long .}} class="id"{{end}}>{{show .}}</td>{{end}}
+{{- define "counts"}}{{if .Rows}}<table><tbody>{{range .Rows}}<tr><td{{if long .A}} class="id"{{end}}{{if not .B}} colspan="2"{{end}}>{{show .A}}</td>{{if .B}}{{template "td" .B}}{{end}}<td class="n">{{.N}}</td></tr>{{end}}</tbody></table>{{template "total" .}}{{else}}<p>None.</p>{{end}}{{end}}
 {{- define "keys"}}{{range .}} -public-key FILE{{end}}{{end}}
 <head>
 <meta charset="utf-8">
@@ -13,8 +14,8 @@
 body { font: 15px/1.45 sans-serif; color: #111; background: #fff; max-width: 60em; margin: 2em auto; padding: 0 1em; }
 h1, h2, h3 { line-height: 1.2; } h2 { margin-top: 2em; border-bottom: 1px solid #999; }
 table { border-collapse: collapse; width: 100%; margin: .5em 0; }
-th, td { border: 1px solid #bbb; padding: .3em .5em; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-th { overflow-wrap: normal; }
+th, td { border: 1px solid #bbb; padding: .3em .5em; text-align: left; vertical-align: top; }
+.id { overflow-wrap: anywhere; }
 td.n { text-align: right; width: 6em; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; padding: .6em; }
 .result { border: 4px solid #a00; padding: .5em 1em; } .result.VERIFIED { border-color: #060; }
@@ -41,8 +42,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; pa
 {{if .NoSessions}}<p><b>This pack holds approvals or other decisions, but no sessions.</b> No session of this agent closed in the period.</p>{{end}}
 
 <table><tbody>
-<tr><th>Agent</th><td>{{show .M.Scope.AgentID}}</td></tr>
-<tr><th>Tenant</th><td>{{show .M.Scope.TenantID}}</td></tr>
+<tr><th>Agent</th>{{template "td" .M.Scope.AgentID}}</tr>
+<tr><th>Tenant</th>{{template "td" .M.Scope.TenantID}}</tr>
 <tr><th>Period (UTC)</th><td>from {{with when .M.Scope.From}}{{.}}, inclusive{{else}}the start of the files{{end}}, to {{with when .M.Scope.To}}{{.}}, exclusive{{else}}the end of the files{{end}}. A session belongs to the period in which it was closed.</td></tr>
 <tr><th>Made</th><td>{{when .M.Created}} by {{show .M.Tool}}</td></tr>
 </tbody></table>
@@ -50,7 +51,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; pa
 {{if .Issues.Rows}}<h3>Problems with records of this agent</h3>
 <p>Files and lines are those of the source files. All periods count.</p>
 <table><thead><tr><th>Result</th><th>Place</th><th>Session</th><th>Problem</th></tr></thead><tbody>
-{{range .Issues.Rows}}<tr><td>{{.Status}}</td><td>{{show .File}}:{{.Line}}</td><td>{{show .SessionID}}</td><td>{{show .Message}}</td></tr>
+{{range .Issues.Rows}}<tr><td>{{.Status}}</td><td{{if long .File}} class="id"{{end}}>{{show .File}}:{{.Line}}</td>{{template "td" .SessionID}}{{template "td" .Message}}</tr>
 {{end}}</tbody></table>{{if gt .Issues.Total (len .Issues.Rows)}}<p class="note">The first {{len .Issues.Rows}} of {{.Issues.Total}} are shown.</p>{{end}}{{end}}
 
 <h3>What the check cannot show</h3>
@@ -60,7 +61,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; pa
 
 <h2>Declared profiles</h2>
 {{if .Profiles.Rows}}<table><thead><tr><th>Profile</th><th>Agent version</th><th>Proposed by</th><th>Approved by</th><th>Approved at</th><th>Loaded at</th><th>File</th></tr></thead><tbody>
-{{range .Profiles.Rows}}<tr><td>{{show .ID}}</td><td>{{show .Version}}</td><td>{{show .ProposedBy}}</td><td>{{show .ApprovedBy}}</td><td>{{when .ApprovedAt}}</td><td>{{when .LoadedAt}}</td><td>{{.File}} {{.Status}}</td></tr>
+{{range .Profiles.Rows}}<tr>{{template "td" .ID}}{{template "td" .Version}}{{template "td" .ProposedBy}}{{template "td" .ApprovedBy}}<td>{{when .ApprovedAt}}</td><td>{{when .LoadedAt}}</td><td>{{.File}} {{.Status}}</td></tr>
 {{end}}</tbody></table>{{template "total" .Profiles}}
 <p>The names are as the profile says. A record shows when a profile was loaded, not when its use ended. The last one from before the period is listed too.</p>{{else}}<p>No profile was given or recorded.</p>{{end}}
 
@@ -80,15 +81,15 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; pa
 
 <h2>Findings</h2>
 <p>Findings are not part of the hash chain.</p>
-{{if .Findings.Rows}}<table><tbody>{{range $k, $n := .Activity.Severities}}<tr><td>{{$k}}</td><td class="n">{{$n}}</td></tr>{{end}}</tbody></table>
+{{if .Findings.Rows}}{{template "counts" .Activity.SeverityCounts}}
 <table><thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Class</th><th>Summary</th><th>Session</th></tr></thead><tbody>
-{{range .Findings.Rows}}<tr><td>{{when .Time}}</td><td>{{.Severity}}</td><td>{{show .Rule}}</td><td>{{show .Class}}</td><td>{{show .Summary}}</td><td>{{show .SessionID}}</td></tr>
+{{range .Findings.Rows}}<tr><td>{{when .Time}}</td><td>{{.Severity}}</td>{{template "td" .Rule}}{{template "td" .Class}}{{template "td" .Summary}}{{template "td" .SessionID}}</tr>
 {{end}}</tbody></table>{{template "total" .Findings}}{{else}}<p>None.</p>{{end}}
 
 <h2>Approvals</h2>
 {{if not .HasLog}}<p>No decision log was given.</p>
 {{else if .Approvals.Rows}}<table><thead><tr><th>When</th><th>Who</th><th>Why</th><th>What</th></tr></thead><tbody>
-{{range .Approvals.Rows}}<tr><td>{{when .Time}}</td><td>{{show .By}}<br>account: {{show .OSAccount}}</td><td>{{show .Reason}}</td><td>{{show .Action}}<ul>{{range .Items.Rows}}<li>{{show .}}</li>{{end}}</ul>{{template "total" .Items}}</td></tr>
+{{range .Approvals.Rows}}<tr><td>{{when .Time}}</td><td{{if or (long .By) (long .OSAccount)}} class="id"{{end}}>{{show .By}}<br>account: {{show .OSAccount}}</td>{{template "td" .Reason}}<td{{if long .Action}} class="id"{{end}}>{{show .Action}}<ul>{{range .Items.Rows}}<li{{if long .}} class="id"{{end}}>{{show .}}</li>{{end}}</ul>{{template "total" .Items}}</td></tr>
 {{end}}</tbody></table>{{template "total" .Approvals}}
 <p>The name is what the operator typed. Nobody checked it.</p>{{else}}<p>None in the period.</p>{{end}}
 
@@ -115,6 +116,6 @@ ailogmon verify{{template "keys" .M.PublicKeyIDs}} decisions.jsonl{{end}}</pre>
 <li><code>manifest.json</code>: the scope, the source files, and the SHA-256 digest of each file.{{if .M.SignedBy}} <code>manifest.sig</code> is its signature.{{end}}</li>
 </ul>
 <h3>Source files</h3>
-<table><tbody>{{range .M.Inputs}}<tr><td>{{show .Name}}</td><td>{{.SHA256}}</td></tr>{{end}}</tbody></table>
+<table><tbody>{{range .M.Inputs}}<tr>{{template "td" .Name}}{{template "td" .SHA256}}</tr>{{end}}</tbody></table>
 </body>
 </html>
