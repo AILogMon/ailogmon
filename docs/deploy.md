@@ -71,7 +71,7 @@ Start with a new output file and a new state file when you turn signing on. [evi
 - Only one running process can use it. A second one with the same file stops with an error. The lock is on `<file>.lock`, which stays in place. File locks may not work on some network file systems.
 - If the file is damaged, AILogMon does not start. Do not go back to an older copy while you keep newer output: the log would fork, and that looks like tampering. Move the state file away and start a new log instead, and note why. The old log stays valid.
 - For this reason, a backup of the state file is useful only together with the output of the same moment. If the state is lost, nothing in the evidence is lost: the next start begins a new log.
-- The directory of the state file must exist. AILogMon does not create it, so a mistyped path cannot start a new log.
+- The directory of the state file must exist. AILogMon does not create it, so a mistyped directory cannot start a new log.
 - Use `-out` with a file. AILogMon then makes sure that the records are on disk before it forgets them. With stdout it only knows that they were handed over.
 
 ## TLS

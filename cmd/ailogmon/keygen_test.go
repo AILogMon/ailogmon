@@ -157,3 +157,41 @@ func TestOutputAfterCutLine(t *testing.T) {
 		}
 	}
 }
+
+// The anchors say if -events was on, so events that somebody removed differ
+// from events that were never written.
+func TestAnchorsSayIfEventsWereWritten(t *testing.T) {
+	key := makeKey(t)
+	for want, flags := range map[int][]string{1: {"-events"}, 3: {}} {
+		path := importEvidence(t, append(flags, "-signing-key", key)...)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept []byte
+		for line := range bytes.Lines(b) {
+			if bytes.Contains(line, []byte(`"type":"session_anchor"`)) {
+				kept = append(kept, line...)
+			}
+		}
+		if err := os.WriteFile(path, kept, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, _ := runVerify("-public-key", key+".pub", path); code != want {
+			t.Errorf("flags %v, only anchors left: exit %d, want %d\n%s", flags, code, want, out)
+		}
+	}
+}
+
+// A run that appends after a cut line loses nothing of its own.
+func TestImportAfterCutLine(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "chain.json")
+	path := filepath.Join(t.TempDir(), "out.jsonl")
+	if err := os.WriteFile(path, []byte(`{"event":{"event_id":"cu`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	importEvidence(t, "-events", "-chain-state", state, "-out", path) // the last -out counts
+	if code, out, _ := runVerify(path); code != 2 || !strings.Contains(out, "anchors 1 to 2, head") {
+		t.Fatalf("exit %d, want 2 (only the cut line)\n%s", code, out)
+	}
+}
