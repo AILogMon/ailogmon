@@ -47,21 +47,9 @@ func serve(args []string) error {
 	if listening && key == "" {
 		return fmt.Errorf("set %s to the API key senders must present", *keyEnv)
 	}
-	if (*tlsCert == "") != (*tlsKey == "") {
-		return fmt.Errorf("-tls-cert and -tls-key go together")
-	}
-	var tlsCfg *tls.Config
-	if *tlsCert != "" {
-		cfg, err := cryptosuite.ServerTLS(*tlsMin)
-		if err != nil {
-			return err
-		}
-		cert, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey)
-		if err != nil {
-			return err
-		}
-		cfg.Certificates = []tls.Certificate{cert}
-		tlsCfg = cfg
+	tlsCfg, err := serverTLS(*tlsCert, *tlsKey, *tlsMin)
+	if err != nil {
+		return err
 	}
 	if !listening && len(cw.logGroups) == 0 {
 		return fmt.Errorf("nothing to do: no listen address and no -cloudwatch-log-group")
@@ -180,4 +168,25 @@ loop:
 		err = serr
 	}
 	return errors.Join(runErr, err)
+}
+
+// serverTLS returns the TLS configuration of a listener, or nil without a
+// certificate.
+func serverTLS(certFile, keyFile, minVersion string) (*tls.Config, error) {
+	if (certFile == "") != (keyFile == "") {
+		return nil, errors.New("-tls-cert and -tls-key go together")
+	}
+	if certFile == "" {
+		return nil, nil
+	}
+	cfg, err := cryptosuite.ServerTLS(minVersion)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Certificates = []tls.Certificate{cert}
+	return cfg, nil
 }

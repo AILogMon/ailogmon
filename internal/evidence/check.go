@@ -67,6 +67,12 @@ func (c *Checker) limits(rep *Report) []string {
 	if c.Scope != nil && c.inScope == 0 && c.DecisionIn(c.Scope) {
 		out = append(out, "No session in the files closed in the scope. The scope has only decisions, such as approvals.")
 	}
+	if c.Tenant != "" {
+		if rep.Events+rep.Anchors+rep.Decisions == 0 {
+			out = append(out, "The files have no events, anchors or decisions of this tenant, so nothing was checked for it.")
+		}
+		out = append(out, "Only records that name this tenant are counted. If a record was changed to name another tenant and got a new correct hash, it counts as removed.")
+	}
 	if rep.Decisions > 0 {
 		out = append(out,
 			"The newest decisions, or a whole decision log, can be removed. To find that, compare the last sequence number and head with values noted elsewhere.",
@@ -79,7 +85,11 @@ func (c *Checker) limits(rep *Report) []string {
 		}
 	}
 	if c.unlogged == 0 && len(rep.Logs) == 0 {
-		out = append(out, "The files have no anchors. If whole sessions, agents or runs were removed, this check cannot show it.")
+		of := ""
+		if c.Tenant != "" {
+			of = " of this tenant"
+		}
+		out = append(out, "The files have no anchors"+of+". If whole sessions, agents or runs were removed, this check cannot show it.")
 	}
 	if c.unlogged > 0 {
 		out = append(out,
@@ -267,6 +277,13 @@ type Checker struct {
 	// Scope, if set, says which anchors need their events in the files. All
 	// other checks stay the same for all records.
 	Scope *Scope
+	// Tenant, if set, limits the report to this tenant: records of others are
+	// read, because logs span tenants, but not counted. A contradiction is
+	// reported for any record, without the identity if that is of another
+	// tenant, because whoever changed a record can also have changed its
+	// tenant. What is only incomplete in others is left out. File line counts
+	// and log positions still cover all tenants.
+	Tenant string
 
 	files    []FileSummary
 	agents   map[agentID]*agentState
@@ -282,10 +299,11 @@ type Checker struct {
 	issues    []Issue
 	// padded has the lines that hold more than their record, so nobody can say
 	// whose data that is.
-	padded   map[position]bool
-	outside  map[string]*record // anchors outside the scope, by their last event
-	inScope  int                // anchors
-	noEvents int                // anchors outside the scope whose events are not in the files
+	padded     map[position]bool
+	hasRecords map[int]bool       // files with an event, anchor or decision of any tenant
+	outside    map[string]*record // anchors outside the scope, by their last event
+	inScope    int                // anchors
+	noEvents   int                // anchors outside the scope whose events are not in the files
 }
 
 // NewChecker returns an empty Checker.
@@ -298,8 +316,8 @@ func NewChecker() *Checker {
 		decisions: chainSet{kind: "decision", byHash: map[string]*record{}},
 		signed:    map[string]int{},
 		counts:    map[Status]int{},
-		padded:    map[position]bool{},
-		outside:   map[string]*record{},
+		padded:    map[position]bool{}, hasRecords: map[int]bool{},
+		outside: map[string]*record{},
 	}
 }
 
@@ -310,7 +328,17 @@ func clip(s string) string {
 	return s
 }
 
+func (c *Checker) mine(tenant string) bool { return c.Tenant == "" || c.Tenant == tenant }
+
 func (c *Checker) issue(st Status, at position, s *sessionState, format string, args ...any) {
+	if s != nil && !c.mine(s.id.tenant) {
+		// [SECURE]: a record that contradicts others cannot be trusted to say
+		// whose it is. It can be one of this tenant with another name on it.
+		if st != Tampered {
+			return
+		}
+		s = nil
+	}
 	c.counts[st]++
 	if c.counts[st] > MaxIssues {
 		return
@@ -454,6 +482,9 @@ func (c *Checker) line(at position, b []byte) {
 	if raw == nil {
 		return
 	}
+	if body != "finding" {
+		c.hasRecords[at.file] = true
+	}
 	switch body {
 	case "event":
 		c.files[at.file].Events++
@@ -461,6 +492,9 @@ func (c *Checker) line(at position, b []byte) {
 		if json.Unmarshal(raw, &e) != nil {
 			c.issue(Tampered, at, nil, "not a valid event record")
 			return
+		}
+		if !c.mine(e.TenantID) {
+			c.files[at.file].Events--
 		}
 		r := &record{position: at, session: c.session(e.TenantID, e.AgentID, SessionOf(&e)), hash: e.Hash, prev: e.PrevHash, receivedAt: e.ReceivedAt}
 		c.content(r, raw, eventFields, "")
@@ -471,6 +505,9 @@ func (c *Checker) line(at position, b []byte) {
 		if json.Unmarshal(raw, &a) != nil {
 			c.issue(Tampered, at, nil, "not a valid anchor record")
 			return
+		}
+		if !c.mine(a.TenantID) {
+			c.files[at.file].Anchors--
 		}
 		r := &record{position: at, session: c.session(a.TenantID, a.AgentID, a.SessionID), hash: a.Hash, prev: a.PrevHash,
 			final: a.SessionFinalHash, count: a.SessionEvents, segment: a.Segment, closedAt: a.ClosedAt,
@@ -484,6 +521,9 @@ func (c *Checker) line(at position, b []byte) {
 		if json.Unmarshal(raw, &d) != nil {
 			c.issue(Tampered, at, nil, "not a valid decision record")
 			return
+		}
+		if !c.mine(d.TenantID) {
+			c.files[at.file].Decisions--
 		}
 		r := &record{position: at, session: &sessionState{id: sessionID{tenant: d.TenantID, agent: d.AgentID}}, hash: d.Hash, prev: d.PrevHash,
 			logID: d.LogID, logSeq: d.Seq, logPrev: d.PrevHash, decision: &d}
@@ -506,6 +546,9 @@ func (c *Checker) line(at position, b []byte) {
 }
 
 func (c *Checker) finding(f findingRef) {
+	if !c.mine(f.agent.tenant) {
+		return
+	}
 	c.files[f.file].Findings++
 	c.findings = append(c.findings, f)
 }
@@ -542,7 +585,9 @@ var eventFields, anchorFields, decisionFields = fieldsOf(event.Event{}), fieldsO
 // checkSignature checks a record's signature if there is a Verifier.
 func (c *Checker) checkSignature(r *record, kind string, p cryptosuite.Purpose, sig *cryptosuite.Signature) {
 	if sig != nil {
-		c.signed[kind]++
+		if c.mine(r.session.id.tenant) {
+			c.signed[kind]++
+		}
 		// A Signature is two strings and bytes, so this cannot fail.
 		b, _ := json.Marshal(sig)
 		r.signature = `,"signature":` + string(b)
@@ -694,12 +739,17 @@ func (c *Checker) Report() *Report {
 		rep.Findings += f.Findings
 		rep.Decisions += f.Decisions
 		rep.LongLines += f.LongLines
-		if f.Events+f.Anchors+f.Decisions == 0 {
+		if !c.hasRecords[i] {
 			c.issue(Incomplete, position{file: i}, nil, "the file has no evidence records")
 		}
 	}
+	if c.Tenant != "" && rep.Events+rep.Anchors+rep.Decisions == 0 {
+		c.Add(Issue{Status: Incomplete, Message: "the files have no evidence records of this tenant"})
+	}
 	for _, a := range c.agents {
-		rep.Agents = append(rep.Agents, &a.AgentSummary)
+		if c.mine(a.id.tenant) {
+			rep.Agents = append(rep.Agents, &a.AgentSummary)
+		}
 	}
 	sort.Slice(rep.Agents, func(i, j int) bool {
 		a, b := rep.Agents[i], rep.Agents[j]
@@ -740,7 +790,9 @@ func (c *Checker) checkAnchors() {
 	for _, a := range c.anchors.list {
 		a.session.agent.Anchors++
 		if c.Scope.covers(a) {
-			c.inScope++
+			if c.mine(a.session.id.tenant) {
+				c.inScope++
+			}
 		} else {
 			c.outside[a.final] = a
 		}
@@ -801,7 +853,9 @@ func (c *Checker) checkLogs(kind string, list []*record) []LogSummary {
 	logs := map[string][]*record{}
 	for _, a := range list {
 		if kind == "anchor" && a.logID == "" && a.logSeq == 0 && a.logPrev == "" && !a.written {
-			c.unlogged++
+			if c.mine(a.session.id.tenant) {
+				c.unlogged++
+			}
 			continue
 		}
 		logs[a.logID] = append(logs[a.logID], a)
@@ -810,8 +864,9 @@ func (c *Checker) checkLogs(kind string, list []*record) []LogSummary {
 	for _, id := range slices.Sorted(maps.Keys(logs)) {
 		list := logs[id]
 		slices.SortStableFunc(list, func(a, b *record) int { return cmp.Compare(a.logSeq, b.logSeq) })
-		seq, head, signed := uint64(0), "", false
+		seq, head, signed, mine := uint64(0), "", false, false
 		for _, a := range list {
+			mine = mine || c.mine(a.session.id.tenant)
 			// [SECURE]: also without a public key, so that nobody can add to a
 			// signed log just by leaving the signature out. With one,
 			// checkSignature reports it.
@@ -819,17 +874,24 @@ func (c *Checker) checkLogs(kind string, list []*record) []LogSummary {
 				c.issue(Tampered, a.position, a.session, "the decision is not signed, but one before it is")
 			}
 			signed = signed || a.signature != ""
+			s := a.session
+			if c.Tenant != "" {
+				s = nil // a missing record can be of any tenant, not only of the next one
+			}
 			switch {
 			case id == "" || a.logSeq == 0 || cryptosuite.IsZero(a.logPrev) != (a.logSeq == 1):
-				c.issue(Tampered, a.position, a.session, "the place of this %s in the log is not as AILogMon writes it", kind)
+				c.issue(Tampered, a.position, s, "the place of this %s in the log is not as AILogMon writes it", kind)
 			case a.logSeq == seq:
-				c.issue(Tampered, a.position, a.session, "fork: more than one %s has sequence number %d in log %q", kind, seq, clip(id))
+				c.issue(Tampered, a.position, s, "fork: more than one %s has sequence number %d in log %q", kind, seq, clip(id))
 			case a.logSeq != seq+1:
-				c.issue(Tampered, a.position, a.session, "%ss %d to %d of log %q are missing", kind, seq+1, a.logSeq-1, clip(id))
+				c.issue(Tampered, a.position, s, "%ss %d to %d of log %q are missing", kind, seq+1, a.logSeq-1, clip(id))
 			case seq > 0 && a.logPrev != head:
-				c.issue(Tampered, a.position, a.session, "the %s does not follow %s %d of log %q", kind, kind, seq, clip(id))
+				c.issue(Tampered, a.position, s, "the %s does not follow %s %d of log %q", kind, kind, seq, clip(id))
 			}
 			seq, head = a.logSeq, a.hash
+		}
+		if !mine {
+			continue
 		}
 		out = append(out, LogSummary{LogID: clip(id), FirstSeq: list[0].logSeq, LastSeq: seq, Head: clip(head)})
 	}
@@ -898,7 +960,9 @@ func (c *Checker) checkMissing() {
 		switch {
 		case !a.eventsMissing:
 		case !c.Scope.covers(a):
-			c.noEvents++
+			if c.mine(a.session.id.tenant) {
+				c.noEvents++
+			}
 		case a.written:
 			c.issue(Tampered, a.position, a.session, "the last event this anchor covers is missing, but the anchor says that its events were written")
 		case a.logID != "":

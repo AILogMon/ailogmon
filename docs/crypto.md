@@ -10,8 +10,8 @@ All cryptographic choices live in one package, [`internal/cryptosuite`](../inter
 | Objective text hash | `internal/mapping` | SHA-256 | `-digest` |
 | Finding and grouping identifiers (not evidence) | `internal/detect`, `internal/baseline`, `internal/otlpfile` | first 128 bits of the configured digest | `-digest` |
 | Fingerprints of redacted arguments and destinations in the baseline | `internal/baseline` | HMAC-SHA-256 with a random 256-bit key, cut to 48 bits; key in `<baseline-file>.key` | no: stored fingerprints must keep matching, so `-digest` does not change them |
-| API key comparison | `internal/receiver` | constant-time compare | n/a |
-| TLS for OTLP/HTTP and OTLP/gRPC | `cmd/ailogmon serve` | TLS 1.2+; TLS 1.2 limited to ECDHE with AES-GCM or ChaCha20-Poly1305 | `-tls-min-version 1.2\|1.3`, `-tls-cert`, `-tls-key` |
+| API key comparison | `internal/receiver`, `internal/readapi` | constant-time compare | n/a |
+| TLS for OTLP/HTTP, OTLP/gRPC and the read-only API | `cmd/ailogmon serve` and `api` | TLS 1.2+; TLS 1.2 limited to ECDHE with AES-GCM or ChaCha20-Poly1305 | `-tls-min-version 1.2\|1.3`, `-tls-cert`, `-tls-key` |
 | Digest of a profile file in the decision log | `cmd/ailogmon` | SHA-256 | `-digest` |
 | Signatures of session anchors and decisions | `internal/evidence` | Ed25519 | on with `-signing-key`; checked with `verify -public-key` |
 | Digests of the files in an evidence pack, of its source files and of its manifest | `internal/pack` | SHA-256 | no: people check them with `sha256sum` |

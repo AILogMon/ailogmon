@@ -30,3 +30,22 @@ func TestFromFinding(t *testing.T) {
 		}
 	}
 }
+
+func TestToFinding(t *testing.T) {
+	f := detect.Finding{ID: "abc", Time: time.UnixMilli(1765000000123).UTC(), Rule: "r", Kind: "violation", Class: "M5", Severity: detect.SevHigh,
+		Summary: "s", TenantID: "t", Platform: "sdk", AgentID: "a", AgentVersion: "1", ProfileID: "p", VersionResolved: true, SessionID: "c", EventID: "e", EventHash: "h"}
+	b, err := json.Marshal(FromFinding(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d DetectionFinding
+	if err := json.Unmarshal(b, &d); err != nil {
+		t.Fatal(err)
+	}
+	if got := ToFinding(d); got != f {
+		t.Errorf("got %+v\nwant %+v", got, f)
+	}
+	if got := ToFinding(DetectionFinding{SeverityID: 6}); got.Severity != "" {
+		t.Errorf("an unknown severity became %q", got.Severity)
+	}
+}
