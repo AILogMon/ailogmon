@@ -92,8 +92,12 @@ func NewChain() *Chain {
 	return &Chain{ClosedRetention: DefaultClosedRetention, sessions: map[string]*session{}, agents: map[string]string{}, closed: map[string]*closedSession{}}
 }
 
-func sessionKey(tenant, agent, sess string) string { return tenant + "|" + agent + "|" + sess }
-func agentKey(tenant, agent string) string         { return tenant + "|" + agent }
+// Agents choose these IDs, so they are quoted: a "|" inside one must not put
+// two agents or sessions in one chain.
+func sessionKey(tenant, agent, sess string) string {
+	return fmt.Sprintf("%q|%q|%q", tenant, agent, sess)
+}
+func agentKey(tenant, agent string) string { return fmt.Sprintf("%q|%q", tenant, agent) }
 
 // SessionOf names the chain an event belongs to: its session ID, or its
 // trace when it has none, so events without a session ID do not all share

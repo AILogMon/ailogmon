@@ -38,7 +38,7 @@ docker compose logs -f ailogmon
 
 ## Findings
 
-Findings, and session anchors from the evidence chain, are written as JSON lines to stdout, or to a file with `-out`. By default findings are OCSF 1.3 Detection Finding records (class 2004), which most SIEMs ingest directly: ship the container log or the file with your usual agent (Fluent Bit, CloudWatch agent, Splunk forwarder). `-format native` writes AILogMon's own shape instead. `-events` also writes every normalized event; `-no-info` drops informational findings.
+Findings, and session anchors from the evidence chain, are written as JSON lines to stdout, or to a file with `-out`. By default findings are OCSF 1.3 Detection Finding records (class 2004), which most SIEMs ingest directly: ship the container log or the file with your usual agent (Fluent Bit, CloudWatch agent, Splunk forwarder). `-format native` writes AILogMon's own shape instead. `-events` also writes every normalized event, which `ailogmon verify` needs to check the evidence ([evidence.md](evidence.md)); `-no-info` drops informational findings.
 
 ## TLS
 
