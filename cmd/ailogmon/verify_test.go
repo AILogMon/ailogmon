@@ -54,7 +54,7 @@ func TestVerifyImportedFile(t *testing.T) {
 		if code != 0 || !strings.HasPrefix(out, "VERIFIED\n") || errs != "" {
 			t.Fatalf("%v: exit %d\n%s%s", flags, code, out, errs)
 		}
-		for _, want := range []string{"6 events, 2 anchors", ": 2 starts,", "(0 without their event)", "whole run was removed", "all records of one agent", "newest sessions", "can append", "recompute every hash", "Findings are not chained"} {
+		for _, want := range []string{"6 events, 2 anchors", ": 2 starts,", "(0 without their event)", "anchors 1 to 1, head", "newest anchors of each log", "all records of a log were removed", "this can be a whole run", "No signatures were checked", "can append", "already anchored", "recompute every hash", "Findings are not chained"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output does not say %q:\n%s", want, out)
 			}

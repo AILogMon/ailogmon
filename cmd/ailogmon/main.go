@@ -7,6 +7,7 @@
 //	ailogmon import  analyse OTLP JSON or protobuf files, or forward them
 //	ailogmon baseline  list learned baselines or approve pending behaviour
 //	ailogmon verify  check evidence files offline
+//	ailogmon keygen  create a key that signs session anchors
 //
 // Run "ailogmon <command> -h" for flags.
 package main
@@ -35,6 +36,8 @@ func main() {
 		err = baselineCmd(os.Args[2:])
 	case "verify":
 		os.Exit(verifyCmd(os.Args[2:], os.Stdout, os.Stderr))
+	case "keygen":
+		err = keygen(os.Args[2:], os.Stdout)
 	case "version", "-version", "--version":
 		fmt.Println("ailogmon", version)
 	case "-h", "--help", "help":
@@ -58,6 +61,7 @@ commands:
   import   analyse OTLP trace files (JSON or protobuf), or forward them to a server
   baseline list learned baselines, or approve pending behaviour
   verify   check the hash chains in evidence files written by serve or import
+  keygen   create a key pair to sign session anchors with
   health   check that a running server answers (for container health checks)
   version  print the version
 `)

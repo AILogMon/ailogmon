@@ -9,7 +9,7 @@ package main
 // Data Sinks    : stdout and stderr, often a terminal
 // Auth Required : No - reads files the user can read
 // Sensitive Data: Yes - prints tenant, agent and session IDs, no other content
-// Known Risks   : see evidence.Limits
+// Known Risks   : see the limits in evidence.Report
 // Created       : 2026-12-25
 
 import (
@@ -20,13 +20,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/evidence"
 )
 
@@ -38,15 +37,21 @@ func verifyCmd(args []string, stdout, stderr io.Writer) int {
 	fset.SetOutput(stderr)
 	asJSON := fset.Bool("json", false, "print the report as JSON")
 	maxLine := fset.Int("max-line", evidence.DefaultMaxLine>>20, "longest line to read, in MiB (1 to 1024)")
+	var keyFiles []string
+	fset.Func("public-key", "PEM `file` with a public key: every anchor must be signed by it; repeat after a key change", func(s string) error {
+		keyFiles = append(keyFiles, s)
+		return nil
+	})
 	fset.Usage = func() {
 		fmt.Fprint(stderr, `usage: ailogmon verify [flags] FILE...
 
 Checks the evidence that serve or import wrote with -out FILE -events. It
-needs only the files. Give all files of a log together, in any order.
+needs only the files, and the public key if they are signed. Give all files of a log together, in any order.
 
 exit code:
   0  VERIFIED    every event in the files matches its hash and has an anchor
-  1  TAMPERED    the records contradict each other: one was changed, removed or added
+  1  TAMPERED    the records contradict each other: one was changed, removed or added,
+                 or with -public-key an anchor has no valid signature
   2  UNREADABLE  a line or file could not be read, or wrong usage
   3  INCOMPLETE  nothing contradicts, but not everything can be checked
 
@@ -65,14 +70,28 @@ exit code:
 	}
 	c := evidence.NewChecker()
 	c.MaxLine = *maxLine << 20
+	fail := func(path string, err error) int {
+		var pe *fs.PathError // its text repeats the path unquoted
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		fmt.Fprintf(stderr, "ailogmon: %s: %v\n", printable(path), err)
+		return 2
+	}
+	var keys [][]byte
+	for _, path := range keyFiles {
+		b, err := readKeyFile(path, false)
+		if err == nil {
+			keys = append(keys, b)
+			c.Verifier, err = cryptosuite.ParseVerifier(keys...)
+		}
+		if err != nil {
+			return fail(path, err)
+		}
+	}
 	for _, path := range fset.Args() {
 		if err := readEvidence(c, path); err != nil {
-			var pe *fs.PathError // its text repeats the path unquoted
-			if errors.As(err, &pe) {
-				err = pe.Err
-			}
-			fmt.Fprintf(stderr, "ailogmon: %s: %v\n", printable(path), err)
-			return 2
+			return fail(path, err)
 		}
 	}
 	rep := c.Report()
@@ -95,14 +114,7 @@ exit code:
 }
 
 func readEvidence(c *evidence.Checker, path string) error {
-	// [SECURE]: the file is opened inside its directory, so its name cannot be
-	// a link to a file somewhere else.
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	f, err := root.Open(filepath.Base(path))
+	f, err := openFile(path)
 	if err != nil {
 		return err
 	}
@@ -116,6 +128,15 @@ func verifyText(rep *evidence.Report) []byte {
 	fmt.Fprintf(&b, "%d events, %d anchors, %d findings (%d without their event)\n", rep.Events, rep.Anchors, rep.Findings, rep.UnmatchedFindings)
 	if rep.LongLines > 0 {
 		fmt.Fprintf(&b, "%d lines were too long to read, so a record next to one can look removed. Try a larger -max-line.\n", rep.LongLines)
+	}
+	switch {
+	case rep.SignaturesChecked:
+		fmt.Fprintf(&b, "%d of %d anchors have a signature, checked with the public keys\n", rep.SignedAnchors, rep.Anchors)
+	case rep.SignedAnchors > 0:
+		fmt.Fprintf(&b, "%d of %d anchors have a signature, not checked: give -public-key\n", rep.SignedAnchors, rep.Anchors)
+	}
+	for _, l := range rep.Logs {
+		fmt.Fprintf(&b, "log %q: anchors %d to %d, head %q\n", l.LogID, l.FirstSeq, l.LastSeq, l.Head)
 	}
 	for _, a := range rep.Agents {
 		fmt.Fprintf(&b, "tenant %q agent %q: %d starts, %d anchors, %d sessions (%d starts), %d of %d events anchored\n",

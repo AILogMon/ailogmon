@@ -11,14 +11,18 @@
 //     per-agent chain of Anchor records, so a session cannot be dropped or
 //     swapped without breaking the agent chain, unless it is the newest.
 //
-// This in-memory version is the first step toward ADR-006; segment Merkle
-// roots, signing and write-once storage come later.
+// Anchors also form one log across all agents: each has a sequence number
+// and the hash of the anchor before it, whichever agent that belongs to. A
+// state file (OpenState) keeps the log going between runs, and a Signer signs
+// each anchor. Segment Merkle roots and write-once storage (ADR-006) come later.
 package evidence
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -47,8 +51,16 @@ type Anchor struct {
 	SessionEvents    int       `json:"session_events"`
 	SessionFinalHash string    `json:"session_final_hash"`
 	ClosedAt         time.Time `json:"closed_at"`
-	PrevHash         string    `json:"prev_hash"`
-	Hash             string    `json:"hash"`
+	// EventsWritten says that the run wrote its events to the output.
+	EventsWritten bool `json:"events_written,omitempty"`
+	// The place in the log. Anchors of older versions have none.
+	LogID       string `json:"log_id,omitempty"`
+	LogSeq      uint64 `json:"log_seq,omitempty"` // from 1
+	LogPrevHash string `json:"log_prev_hash,omitempty"`
+	PrevHash    string `json:"prev_hash"`
+	Hash        string `json:"hash"`
+	// Signature signs Hash, which does not cover it.
+	Signature *cryptosuite.Signature `json:"signature,omitempty"`
 }
 
 type session struct {
@@ -81,15 +93,22 @@ type Chain struct {
 	// ClosedRetention is how long closed sessions are remembered for late
 	// and duplicate events. After that, a late event starts a new chain.
 	ClosedRetention time.Duration
+	// Signer, if set, signs each anchor.
+	Signer cryptosuite.Signer
+	// EventsWritten is copied to each anchor.
+	EventsWritten bool
+
+	statePath string // empty without a state file
+	stateLock *os.File
 
 	mu       sync.Mutex
+	log      logState
 	sessions map[string]*session       // tenant|agent|session
-	agents   map[string]string         // tenant|agent -> last anchor hash
 	closed   map[string]*closedSession // tenant|agent|session
 }
 
 func NewChain() *Chain {
-	return &Chain{ClosedRetention: DefaultClosedRetention, sessions: map[string]*session{}, agents: map[string]string{}, closed: map[string]*closedSession{}}
+	return &Chain{ClosedRetention: DefaultClosedRetention, sessions: map[string]*session{}, log: newLogState(), closed: map[string]*closedSession{}}
 }
 
 // Agents choose these IDs, so they are quoted: a "|" inside one must not put
@@ -151,7 +170,8 @@ func (c *Chain) Append(e *event.Event) error {
 	return nil
 }
 
-// CloseSession anchors a session's final hash in the agent chain.
+// CloseSession anchors a session's final hash in the agent chain and the log.
+// Flush writes the anchor.
 func (c *Chain) CloseSession(tenant, agent, sess string, at time.Time) (Anchor, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -164,25 +184,43 @@ func (c *Chain) closeLocked(tenant, agent, sess string, at time.Time) (Anchor, e
 	if s == nil {
 		return Anchor{}, fmt.Errorf("no open session %q for agent %q", sess, agent)
 	}
-	prev, ok := c.agents[agentKey(tenant, agent)]
+	prev, ok := c.log.Agents[agentKey(tenant, agent)]
 	if !ok {
 		prev = genesis()
 	}
+	logPrev := c.log.Head
+	if c.log.Seq == 0 {
+		logPrev = genesis()
+	}
 	a := Anchor{TenantID: tenant, AgentID: agent, SessionID: sess, Segment: s.segment, SessionEvents: s.count,
-		SessionFinalHash: s.head, ClosedAt: at.UTC(), PrevHash: prev}
+		SessionFinalHash: s.head, ClosedAt: at.UTC(), EventsWritten: c.EventsWritten,
+		LogID: c.log.LogID, LogSeq: c.log.Seq + 1, LogPrevHash: logPrev, PrevHash: prev}
 	h, err := hashJSON(a)
 	if err != nil {
 		return Anchor{}, err
 	}
 	a.Hash = h
-	c.agents[agentKey(tenant, agent)] = h
+	if c.Signer != nil {
+		sig, err := c.Signer.Sign(context.Background(), h)
+		if err != nil {
+			return Anchor{}, fmt.Errorf("sign anchor: %w", err)
+		}
+		a.Signature = &sig
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return Anchor{}, err
+	}
+	c.log.Agents[agentKey(tenant, agent)] = h
+	c.log.Seq, c.log.Head = a.LogSeq, h
+	c.log.Pending = append(c.log.Pending, raw)
 	delete(c.sessions, k)
 	c.closed[k] = &closedSession{head: s.head, segment: s.segment, seen: s.seen, at: at}
 	return a, nil
 }
 
 // CloseIdle closes every session with no event since now-idle and returns
-// their anchors.
+// their anchors. Flush writes them.
 func (c *Chain) CloseIdle(idle time.Duration, now time.Time) ([]Anchor, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -224,11 +262,12 @@ func hashJSON(v any) (string, error) {
 	return cryptosuite.Sum(b), nil
 }
 
-// encode is the byte form a record's hash covers: its JSON without Hash.
+// encode is the byte form a record's hash covers: its JSON without Hash and
+// Signature.
 func encode(v any) ([]byte, error) {
 	switch x := v.(type) {
 	case Anchor:
-		x.Hash = ""
+		x.Hash, x.Signature = "", nil
 		v = x
 	case event.Event:
 		x.Hash = ""

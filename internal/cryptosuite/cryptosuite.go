@@ -11,8 +11,9 @@
 // relabelled to a weaker or unknown algorithm fails, so a label cannot be
 // used to downgrade a chain.
 //
-// Signing is defined as an interface only (Signer, Verifier). Local keys,
-// cloud KMS, HSM (PKCS#11) or post-quantum signatures plug in behind it.
+// Signing is an interface (Signer, Verifier) with one implementation, an
+// Ed25519 key in a file. Cloud KMS, HSM (PKCS#11) or post-quantum signatures
+// can plug in behind it.
 package cryptosuite
 
 import (
