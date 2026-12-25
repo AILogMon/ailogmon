@@ -21,6 +21,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
@@ -94,7 +95,14 @@ exit code:
 }
 
 func readEvidence(c *evidence.Checker, path string) error {
-	f, err := os.Open(path)
+	// [SECURE]: the file is opened inside its directory, so its name cannot be
+	// a link to a file somewhere else.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.Base(path))
 	if err != nil {
 		return err
 	}

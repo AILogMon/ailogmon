@@ -46,6 +46,7 @@ If more than one applies, the first in this order counts: `TAMPERED`, `UNREADABL
 
 - **Give all files of a log together**, for example after log rotation: `ailogmon verify evidence.jsonl.1 evidence.jsonl`. With a part missing, the links into it are broken and the result is `TAMPERED`. Give each file once, or its lines count as duplicates.
 - **Keep the lines as they were written.** The hash covers the bytes of each record. A tool that sorts keys, adds spaces or adds fields breaks it. The order of the lines does not matter.
+- **Links.** A file name can be a symbolic link only to a file in the same directory or below it, by a relative path. Otherwise give the path of the file itself.
 - **Starts.** Each start of AILogMon begins a new chain for each agent. The report shows how many starts each agent has. Compare it with the restarts you know of. A session can also start again, after a restart or 24 hours after it closed.
 - **Long lines.** Lines over 16 MiB are not read. `-max-line` sets another limit in MiB. If a line was skipped, the records around it can look as if one was removed. The report then says how many lines were too long.
 - **Damaged lines.** If a crash cuts a line short and AILogMon then appends to the same file, the first record of the new run is lost too. This can look like tampering.

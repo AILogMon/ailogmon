@@ -160,3 +160,19 @@ func TestVerifyEscapesContent(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyRefusesLinkOutsideDirectory(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "evidence.jsonl")
+	if err := os.WriteFile(target, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.jsonl")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("no symbolic links:", err)
+	}
+	var out, errOut bytes.Buffer
+	if code := verifyCmd([]string{link}, &out, &errOut); code != 2 || out.Len() != 0 {
+		t.Fatalf("exit %d, output %q; want 2 and no report", code, out.String())
+	}
+}
