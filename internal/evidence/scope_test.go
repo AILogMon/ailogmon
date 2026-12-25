@@ -4,6 +4,8 @@
 package evidence
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -75,7 +77,7 @@ func TestScope(t *testing.T) {
 	want(t, rep, Tampered, "content does not match")
 	// A wrong scope must not look like a good result.
 	_, rep = scopedReport(t, &Scope{AgentID: "typo"}, r.lines)
-	want(t, rep, Incomplete, "no anchor in the files is in the scope")
+	want(t, rep, Incomplete, "no anchor and no decision in the files is in the scope")
 	// The segment number is checked against the anchor outside the scope.
 	a := anchorOf(t, r.lines[7])
 	a.Segment = 2
@@ -114,7 +116,10 @@ func TestSelect(t *testing.T) {
 		finding("a", hash, ""),                       // of an open session
 		finding("a", "x", ""), finding("b", "x", ""), // no event
 		finding("a", inScope, `,"event":{"agent_id":"b"}`), // holds more than its record
-		`{"type":"event","event":{"agent_id":"b","agent_id":"a"}}`)
+		`{"type":"event","event":{"agent_id":"b","agent_id":"a"}}`,
+		finding("a", eventOf(t, r.lines[2]).hash, ""), // about an event of another agent
+		finding("a", eventOf(t, r.lines[0]).hash, ""), // of an earlier period
+		finding("a", "x", `,"event":1`))               // no event, holds more
 	c, _ := scopedReport(t, nil, lines)
 	s := c.Select(sc)
 	var got []string
@@ -131,7 +136,7 @@ func TestSelect(t *testing.T) {
 	if !slices.Equal(got, exp) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(exp, "\n"))
 	}
-	if s.Sessions != 1 || s.Anchors != 1 || s.NoEvents != 0 || s.OpenSessions != 1 || s.OpenEvents != 1 || s.OpenFindings != 1 || s.LooseFindings != 1 {
+	if s.Sessions != 1 || s.Anchors != 1 || s.NoEvents != 0 || s.OpenSessions != 1 || s.OpenEvents != 1 || s.OpenFindings != 1 || s.LooseFindings != 1 || s.LeftFindings != 3 {
 		t.Errorf("%+v", s)
 	}
 }
@@ -143,4 +148,48 @@ func eventOf(t *testing.T, line string) *record {
 		t.Fatal("not an event", err)
 	}
 	return &record{hash: c.events.list[0].hash}
+}
+
+// The line of an event in the scope can be left out. Its findings count.
+func TestSelectWithoutLine(t *testing.T) {
+	r, sc := twoAgents(t)
+	hash := eventOf(t, r.lines[6]).hash
+	lines := slices.Clone(r.lines)
+	lines[6] = strings.TrimSuffix(lines[6], "}") + `,"finding":1}`
+	lines = append(lines, `{"type":"finding","finding":{"tenant_id":"t","agent_id":"a","event_hash":"`+hash+`"}}`)
+	c, _ := scopedReport(t, nil, lines)
+	if s := c.Select(sc); s.LeftFindings != 1 || s.lines[position{0, len(lines)}] {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestScopeWithOnlyDecisions(t *testing.T) {
+	r, sc := twoAgents(t)
+	sc.From = time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		agent string
+		at    time.Time
+		want  Status
+		says  bool
+	}{{"a", sc.From, Verified, true}, {"b", sc.From, Incomplete, false}, {"a", sc.From.Add(-1), Incomplete, false}} {
+		path := filepath.Join(t.TempDir(), "d.jsonl")
+		log, err := OpenDecisionLog(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Append(Decision{Time: tc.at, Action: ActionBaselineApprove, TenantID: "t", AgentID: tc.agent}); err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rep := scopedReport(t, sc, append(slices.Clone(r.lines), strings.TrimSpace(string(b))))
+		if says := strings.Contains(strings.Join(rep.Limits, " "), "The scope has only decisions"); rep.Result != tc.want || says != tc.says {
+			t.Errorf("%s %v: %s, %v", tc.agent, tc.at, rep.Result, says)
+		}
+	}
 }

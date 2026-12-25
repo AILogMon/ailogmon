@@ -54,7 +54,11 @@ type Selection struct {
 	// LooseFindings are selected by their own time, as their event is not in
 	// the files.
 	LooseFindings int
-	Issues        []Issue // that name the agent
+	// LeftFindings name the agent but are left out: their event is of another
+	// agent, or the line of the event or of the finding holds more than its
+	// record. Those with an event of another agent count for any period.
+	LeftFindings int
+	Issues       []Issue // that name the agent
 }
 
 // Select returns the lines of the files that a Checker with this scope needs:
@@ -62,7 +66,10 @@ type Selection struct {
 // Call it after Report.
 func (c *Checker) Select(sc *Scope) *Selection {
 	s := &Selection{lines: map[position]bool{}}
-	take := func(at position) { s.lines[at] = !c.padded[at] }
+	take := func(at position) bool {
+		s.lines[at] = !c.padded[at]
+		return s.lines[at]
+	}
 	sessions, open := map[*sessionState]bool{}, map[*sessionState]bool{}
 	for _, a := range c.anchors.list {
 		take(a.position)
@@ -93,14 +100,23 @@ func (c *Checker) Select(sc *Scope) *Selection {
 			continue
 		}
 		switch e := c.events.byHash[f.hash]; {
-		case e == nil && sc.InPeriod(f.time):
-			s.LooseFindings++
-			take(f.position)
 		case e == nil:
-		case s.lines[e.position]:
-			take(f.position)
+			if !sc.InPeriod(f.time) {
+				continue
+			}
+			if take(f.position) {
+				s.LooseFindings++
+			} else {
+				s.LeftFindings++
+			}
+		case !sc.Names(e.session.id.tenant, e.session.id.agent):
+			s.LeftFindings++
 		case isOpen(e):
 			s.OpenFindings++
+		case e.covered != nil && sc.covers(e.covered):
+			if !s.lines[e.position] || !take(f.position) {
+				s.LeftFindings++
+			}
 		}
 	}
 	for _, is := range c.issues {

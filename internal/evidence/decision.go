@@ -249,6 +249,13 @@ func ReadDecisions(path string, v cryptosuite.Verifier) (_ []Decision, err error
 	return c.Decisions(), nil
 }
 
+// DecisionIn reports whether a decision about the agent was made in the period.
+func (c *Checker) DecisionIn(s *Scope) bool {
+	return slices.ContainsFunc(c.decisions.list, func(r *record) bool {
+		return s.Names(r.decision.TenantID, r.decision.AgentID) && s.InPeriod(r.decision.Time)
+	})
+}
+
 // Decisions returns the decisions that were read, sorted by sequence number.
 // They are only as good as the Report says.
 func (c *Checker) Decisions() []Decision {

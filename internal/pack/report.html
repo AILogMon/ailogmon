@@ -38,6 +38,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; pa
 <p>{{if .Source.SignaturesChecked}}The signatures were checked with these keys: {{range .M.PublicKeyIDs}}{{.}} {{end}}{{else}}No signatures were checked. {{.M.SignedRecords}} records have one.{{end}}</p>
 {{if .Problems}}<p>{{.Problems}} problems in the source files: {{len .Selected.Issues}} are listed below for this agent, and {{.OtherProblems}} are about other agents, about no known agent, or not listed. For those, run <code>ailogmon verify</code> on the source files.</p>{{end}}
 </div>
+{{if .NoSessions}}<p><b>This pack holds approvals or other decisions, but no sessions.</b> No session of this agent closed in the period.</p>{{end}}
 
 <table><tbody>
 <tr><th>Agent</th><td>{{show .M.Scope.AgentID}}</td></tr>
@@ -69,6 +70,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; pa
 {{if .NoEvents}}<p><b>{{.NoEvents}} of {{.Anchors}} session anchors in the period have no events in the source files.</b></p>{{end}}
 {{if .OpenEvents}}<p><b>Left out: {{.OpenEvents}} events and {{.OpenFindings}} findings of {{.OpenSessions}} sessions that were received in the period but have no anchor.</b> The session was still open, AILogMon crashed, or the anchor was removed.</p>{{end}}
 {{if .LooseFindings}}<p><b>{{.LooseFindings}} findings are listed by their own time, because their event is not in the source files.</b></p>{{end}}
+{{if .LeftFindings}}<p><b>Left out: {{.LeftFindings}} findings that name this agent, but whose event is of another agent, or where a line holds more than its record.</b> Findings with an event of another agent count for all periods. AILogMon does not write such findings.</p>{{end}}
 {{end}}
 <h3>Tools and actions</h3>{{template "counts" .Activity.Tools.List}}
 <h3>Operations</h3>{{template "counts" .Activity.Operations.List}}
@@ -92,15 +94,17 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #bbb; pa
 
 <h2>Check this pack yourself</h2>
 <p>You need the <code>ailogmon</code> program{{if or .M.SignedBy .M.PublicKeyIDs}}, and the public keys from a source you trust, not from whoever gave you the pack{{end}}. No server or network is needed.</p>
-<pre>ailogmon verify -pack pack.zip{{if .M.SignedBy}} -public-key FILE{{template "keys" .OtherKeys}}{{end}}</pre>
+<pre>ailogmon verify -pack pack.zip{{if .M.SignedBy}} -public-key FILE{{template "keys" .OtherKeys}}{{if .UncheckedKeys}} -public-key FILE{{end}}{{end}}</pre>
 <p>This checks that no file was changed, added or removed, and then the records. It also repeats the result above.
 {{if .M.SignedBy}}The pack is signed with the key {{.M.SignedBy}}. Give <code>-public-key</code> once for each key that signed the pack or its records.
-{{else}}<b>The pack is not signed.</b> Whoever can write to it can change a file, this report too, and compute the manifest again.{{end}}</p>
+{{if .UncheckedKeys}}<b>{{.M.SignedRecords}} records are signed as well, and no key was given to check them when the pack was made.</b> So give the key of the records too, if it is another one: without it their signatures count as not valid.
+{{end}}{{else}}<b>The pack is not signed.</b> Whoever can write to it can change a file, this report too, and compute the manifest again.{{end}}</p>
 <p>Or unpack it and check the records alone:</p>
-<pre>ailogmon verify{{template "keys" .M.PublicKeyIDs}} -tenant {{quote .M.Scope.TenantID}} -agent {{quote .M.Scope.AgentID}}{{with when .M.Scope.From}} -from {{.}}{{end}}{{with when .M.Scope.To}} -to {{.}}{{end}} evidence.jsonl
+<pre>ailogmon verify{{template "keys" .M.PublicKeyIDs}} -tenant {{quote .M.Scope.TenantID}} -agent {{quote .M.Scope.AgentID}}{{with when .M.Scope.From}} -from {{.}}{{end}}{{with when .M.Scope.To}} -to {{.}}{{end}} evidence.jsonl{{if .NoSessions}} decisions.jsonl{{end}}
 {{- if .HasDecisions}}
 ailogmon verify{{template "keys" .M.PublicKeyIDs}} decisions.jsonl{{end}}</pre>
-{{if .M.PublicKeyIDs}}<p>Replace each FILE with a public key file. The key IDs: {{range .M.PublicKeyIDs}}{{.}} {{end}}</p>{{end}}
+{{if .M.PublicKeyIDs}}<p>Replace each FILE with a public key file. The key IDs: {{range .M.PublicKeyIDs}}{{.}} {{end}}</p>
+{{else if .UncheckedKeys}}<p>This does not check the signatures of the records. To do that, add <code>-public-key FILE</code> with the key that signed them.</p>{{end}}
 <p>These commands see only what is in the pack. If the result above is not VERIFIED, they can still print VERIFIED, because the problem is in a record that is not in the pack.</p>
 
 <h3>What is in the pack</h3>

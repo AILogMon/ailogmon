@@ -52,7 +52,7 @@ A log that does not begin at sequence number 1 is `TAMPERED`, because the anchor
 
 ## Check one agent or period
 
-`-tenant`, `-agent`, `-from` and `-to` set a scope. Session anchors outside it need no events in the files, but their hashes, links and signatures are still checked. An event that is missing inside the scope is still `TAMPERED`, and events outside it are checked if they are there. The report says that a scope was used. If no anchor is in the scope, the result is `INCOMPLETE`.
+`-tenant`, `-agent`, `-from` and `-to` set a scope. Session anchors outside it need no events in the files, but their hashes, links and signatures are still checked. An event that is missing inside the scope is still `TAMPERED`, and events outside it are checked if they are there. The report says that a scope was used. If no anchor and no decision is in the scope, the result is `INCOMPLETE`. If only decisions are, the output says that there are no sessions.
 
 An anchor is in the period if its `closed_at` is at `-from` or later and before `-to`. Both take a date, which means 0:00 UTC, or an RFC 3339 time.
 

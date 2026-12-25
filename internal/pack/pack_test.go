@@ -6,11 +6,17 @@ package pack
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
+	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -354,7 +360,7 @@ func TestCheckIsBounded(t *testing.T) {
 	bomb := unzip(t, b)
 	for i := range bomb {
 		if bomb[i].name == evidenceName {
-			bomb[i].body = strings.Repeat("\n", 32<<20)
+			bomb[i].body = strings.Repeat(strings.Repeat(" ", 1023)+"\n", 32<<10)
 		}
 	}
 	for name, z := range map[string][]byte{"entries": rezip(t, many), "bomb": rezip(t, bomb), "not a zip": []byte("PK"), "cut": b[:len(b)-30]} {
@@ -368,19 +374,20 @@ func TestCheckIsBounded(t *testing.T) {
 	}
 }
 
-func TestPackOfBadSource(t *testing.T) {
-	change := func(t *testing.T, in **Input, f func(string) string) {
-		t.Helper()
-		b, err := os.ReadFile((*in).File.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(t.TempDir(), "changed.jsonl")
-		if err := os.WriteFile(path, []byte(f(string(b))), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		*in = input(t, path)
+func change(t *testing.T, in **Input, f func(string) string) {
+	t.Helper()
+	b, err := os.ReadFile((*in).File.Name())
+	if err != nil {
+		t.Fatal(err)
 	}
+	path := filepath.Join(t.TempDir(), "changed.jsonl")
+	if err := os.WriteFile(path, []byte(f(string(b))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	*in = input(t, path)
+}
+
+func TestPackOfBadSource(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(string) string
 		want   evidence.Status
@@ -487,7 +494,246 @@ func TestProfileRows(t *testing.T) {
 		Profiles: []*profile.Profile{{Agent: profile.Agent{ID: "a", Version: "1"}, Content: []byte("new")}}},
 		decisions: []evidence.Decision{use(day.Add(-2), "older"), use(day.Add(-1), "old"), use(day, "new"), use(day.AddDate(0, 0, 2), "later")}}
 	rows := p.profileRows()
-	if len(rows) != 2 || rows[0].ID != "old" || rows[0].Status != "replaced by a later record" || rows[1].ID != "new" || rows[1].Status != "match" {
+	if len(rows) != 2 || rows[0].ID != "old" || rows[0].Status != "MISMATCH: the file is not the one in use; a later record of this version has another digest" || rows[1].ID != "new" || rows[1].Status != "match" {
 		t.Fatalf("%+v", rows)
+	}
+}
+
+// joined accepts the signatures of all its verifiers.
+type joined []cryptosuite.Verifier
+
+func (j joined) KeyIDs() []string {
+	var out []string
+	for _, v := range j {
+		out = append(out, v.KeyIDs()...)
+	}
+	return out
+}
+
+func (j joined) Verify(ctx context.Context, p cryptosuite.Purpose, digest string, sig cryptosuite.Signature) error {
+	err := cryptosuite.ErrNotApproved
+	for _, v := range j {
+		if err = v.Verify(ctx, p, digest, sig); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// Whoever holds only the key of the pack removes the signatures of the
+// records. They must not get a good result from somebody who has both keys.
+func TestStrippedRecordSignatures(t *testing.T) {
+	recordKey, recordV := newKey(t)
+	packKey, packV := newKey(t)
+	both := joined{recordV, packV}
+	o := source(t, recordKey)
+	o.Signer, o.Verifier = packKey, recordV
+	_, good := build(t, o)
+	if rep, info := check(t, good, both); rep.Result != evidence.Verified || info.RecordsUnsigned || !rep.SignaturesChecked {
+		t.Fatalf("%+v %+v", info, rep)
+	}
+
+	// The logs of source are the same without a key, but for the signatures.
+	o = source(t, nil)
+	o.Signer = packKey
+	_, stripped := build(t, o)
+	if rep, info := check(t, stripped, both); rep.Result != evidence.Tampered || info.Signature != "valid" || info.RecordsUnsigned {
+		t.Errorf("both keys: %s %+v", rep.Result, info)
+	}
+	if rep, info := check(t, stripped, packV); rep.Result != evidence.Verified || !info.RecordsUnsigned || rep.SignaturesChecked {
+		t.Errorf("only the key of the pack: %s %+v", rep.Result, info)
+	}
+}
+
+func TestReportAsksForRecordKey(t *testing.T) {
+	recordKey, recordV := newKey(t)
+	packKey, _ := newKey(t)
+	for name, tc := range map[string]struct {
+		records cryptosuite.Signer
+		v       cryptosuite.Verifier
+		keys    int
+		says    bool
+	}{
+		"not checked": {recordKey, nil, 2, true},
+		"checked":     {recordKey, recordV, 2, false},
+		"not signed":  {nil, nil, 1, false},
+	} {
+		o := source(t, tc.records)
+		o.Signer, o.Verifier = packKey, tc.v
+		_, b := build(t, o)
+		report := body(t, b, reportName)
+		cmd := regexp.MustCompile("ailogmon verify -pack [^<]*").FindString(report)
+		if strings.Count(cmd, "-public-key FILE") != tc.keys || strings.Contains(report, "no key was given to check them") != tc.says {
+			t.Errorf("%s: %s", name, cmd)
+		}
+	}
+}
+
+func TestCheckLayout(t *testing.T) {
+	_, b := build(t, source(t, nil))
+	entries := unzip(t, b)
+	// zipped writes the entries again, after a change by fn.
+	zipped := func(fn func(z *zip.Writer, i int, h *zip.FileHeader)) []byte {
+		var out bytes.Buffer
+		z := zip.NewWriter(&out)
+		for i, e := range entries {
+			h := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
+			fn(z, i, h)
+			w, err := z.CreateHeader(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(w, e.body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	if rep, _ := check(t, zipped(func(*zip.Writer, int, *zip.FileHeader) {}), nil); rep.Result != evidence.Verified {
+		t.Fatalf("unchanged: %+v", rep.Issues)
+	}
+	le := binary.LittleEndian
+	// insert puts data at a place and corrects all offsets after it, so that
+	// the central directory is right and does not show the data.
+	insert := func(at int, data []byte) []byte {
+		out := append(append(bytes.Clone(b[:at]), data...), b[at:]...)
+		end := len(out) - endLen
+		dir := int(le.Uint32(out[end+16:])) + len(data)
+		le.PutUint32(out[end+16:], uint32(dir))
+		for p := dir; p < end; p += 46 + int(le.Uint16(out[p+28:])) {
+			if off := le.Uint32(out[p+42:]); int(off) >= at {
+				le.PutUint32(out[p+42:], off+uint32(len(data)))
+			}
+		}
+		return out
+	}
+	hidden := []byte("PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+	hidden = le.AppendUint32(hidden, crc32.ChecksumIEEE([]byte("forged")))
+	hidden = append(hidden, "\x06\x00\x00\x00\x06\x00\x00\x00\x0b\x00\x00\x00report.htmlforged"...)
+	second := bytes.Index(b[1:], []byte("PK\x03\x04")) + 1
+	directory := int(le.Uint32(b[len(b)-endLen+16:]))
+	renamed := bytes.Replace(b, []byte("report.html"), []byte("resort.html"), 1) // the local one comes first
+	endComment := append(bytes.Clone(b), "note"...)
+	le.PutUint16(endComment[len(b)-2:], 4)
+
+	// The first entry as a raw one, with data after the end of the compressed one.
+	var trailing bytes.Buffer
+	z := zip.NewWriter(&trailing)
+	for i, e := range entries {
+		var data bytes.Buffer
+		fw, err := flate.NewWriter(&data, flate.DefaultCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(fw, e.body); err != nil {
+			t.Fatal(err)
+		}
+		if err := fw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			data.WriteString("hidden")
+		}
+		w, err := z.CreateRaw(&zip.FileHeader{Name: e.name, Method: zip.Deflate, Flags: 8, CreatorVersion: 20, ReaderVersion: 20, CRC32: crc32.ChecksumIEEE([]byte(e.body)),
+			CompressedSize64: uint64(data.Len()), UncompressedSize64: uint64(len(e.body))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, changed := range map[string][]byte{
+		"prefix":                  append([]byte("#!/bin/sh\n"), b...),
+		"prefix, right offsets":   insert(0, []byte("#!/bin/sh\n")),
+		"hidden first report":     insert(0, hidden),
+		"hidden report":           insert(second, hidden),
+		"hidden last report":      insert(directory, hidden),
+		"other local name":        renamed,
+		"comment":                 endComment,
+		"data after the end":      append(bytes.Clone(b), "note"...),
+		"data after deflate":      trailing.Bytes(),
+		"data beside directory":   insertBeforeEnd(b, []byte("note")),
+		"comment of an entry":     zipped(func(_ *zip.Writer, i int, h *zip.FileHeader) { h.Comment = strings.Repeat("x", i%2) }),
+		"extra field":             zipped(func(_ *zip.Writer, i int, h *zip.FileHeader) { h.Extra = []byte("xx\x01\x00!")[:5*(i%2)] }),
+		"time":                    zipped(func(_ *zip.Writer, _ int, h *zip.FileHeader) { h.Modified = day }),
+		"attributes":              zipped(func(_ *zip.Writer, _ int, h *zip.FileHeader) { h.ExternalAttrs = 1 }),
+		"not compressed":          zipped(func(_ *zip.Writer, _ int, h *zip.FileHeader) { h.Method = zip.Store }),
+		"comment of the zip file": zipped(func(z *zip.Writer, _ int, _ *zip.FileHeader) { _ = z.SetComment("note") }),
+	} {
+		rep, _ := check(t, changed, nil)
+		if rep.Result != evidence.Tampered || !strings.Contains(fmt.Sprint(rep.Issues), errLayout.Error()) {
+			t.Errorf("%s: %s %+v", name, rep.Result, rep.Issues)
+		}
+	}
+
+	// More entries than the end record says are not even listed.
+	many := rezip(t, make([]entry, maxEntries*3))
+	le.PutUint16(many[len(many)-endLen+10:], 1)
+	if _, err := openZip(bytes.NewReader(many), int64(len(many))); err != errLayout {
+		t.Error(err)
+	}
+}
+
+// insertBeforeEnd puts data after the last entry of the central directory.
+func insertBeforeEnd(b, data []byte) []byte {
+	at := len(b) - endLen
+	out := append(append(bytes.Clone(b[:at]), data...), b[at:]...)
+	size := out[at+len(data)+12:]
+	binary.LittleEndian.PutUint32(size, binary.LittleEndian.Uint32(size)+uint32(len(data)))
+	return out
+}
+
+func TestTooManyLines(t *testing.T) {
+	_, b := build(t, source(t, nil))
+	entries := unzip(t, b)
+	for i := range entries {
+		if entries[i].name == evidenceName {
+			entries[i].body = strings.Repeat("\n", maxLines+1)
+		}
+	}
+	// This makes the zip file large enough for the limit of the ratio.
+	noise := make([]byte, 100<<10)
+	for i := range noise {
+		noise[i] = byte(rand.Uint32())
+	}
+	big := rezip(t, append(entries, entry{"noise", string(noise)}))
+	if _, _, err := Check(bytes.NewReader(big), int64(len(big)), nil, evidence.DefaultMaxLine); err == nil || !strings.Contains(err.Error(), "lines") {
+		t.Fatal(err)
+	}
+	l := sizeLimit(3)
+	if _, err := l.Write([]byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Write([]byte("d")); err != errTooLarge {
+		t.Fatal(err)
+	}
+}
+
+func TestReportCountsLeftFindings(t *testing.T) {
+	o := source(t, nil)
+	change(t, &o.Evidence[0], func(s string) string {
+		hash := ""
+		for l := range strings.Lines(s) {
+			var e struct{ Event event.Event }
+			if json.Unmarshal([]byte(l), &e) == nil && e.Event.EventID == "b-1" {
+				hash = e.Event.Hash
+			}
+		}
+		if hash == "" {
+			t.Fatal("no event of agent b")
+		}
+		return s + `{"type":"finding","finding":{"time":"2026-03-02T00:00:00Z","tenant_id":"t","agent_id":"a","summary":"stray","event_hash":"` + hash + `"}}` + "\n"
+	})
+	_, b := build(t, o)
+	if report := body(t, b, reportName); !strings.Contains(report, "Left out: 1 findings that name this agent") || strings.Contains(report, "stray") {
+		t.Error("the report does not count the finding")
 	}
 }

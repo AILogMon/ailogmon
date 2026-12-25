@@ -205,6 +205,8 @@ func (p *Pack) report(w io.Writer, act *activity) error {
 		"M": p.manifest, "OtherKeys": otherKeys, "Source": p.Source, "Selected": p.selection, "Activity": act,
 		"Issues": cut(p.selection.Issues), "Problems": problems, "OtherProblems": problems - len(p.selection.Issues),
 		"Profiles": cut(p.profileRows()), "Approvals": cut(approvals), "HasLog": p.DecisionLog != nil,
-		"HasDecisions": p.Source.Decisions > 0, "Findings": act.Findings(),
+		"UncheckedKeys": p.Verifier == nil && p.manifest.SignedRecords > 0,
+		"NoSessions":    p.decided && p.selection.Sessions == 0,
+		"HasDecisions":  p.Source.Decisions > 0, "Findings": act.Findings(),
 	})
 }

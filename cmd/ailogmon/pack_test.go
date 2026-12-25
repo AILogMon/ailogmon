@@ -15,10 +15,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/AILogMon/ailogmon/internal/evidence"
+	"github.com/AILogMon/ailogmon/internal/pack"
 	td "github.com/AILogMon/ailogmon/internal/testdata"
 )
 
@@ -217,5 +220,57 @@ func TestCreateWithFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "f")); !os.IsNotExist(err) {
 		t.Fatal("a partial file is left", err)
+	}
+}
+
+// Approvals before the first session, or after the last one, are evidence too.
+func TestPackOfOnlyApprovals(t *testing.T) {
+	key := makeKey(t)
+	ev, log := packSource(t, key)
+	signer, err := readSigner(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := evidence.OpenDecisionLog(log, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(evidence.Decision{Time: time.Date(2090, 1, 2, 0, 0, 0, 0, time.UTC), Action: evidence.ActionBaselineApprove,
+		TenantID: "default", AgentID: otherAgent, By: "somebody", Reason: "r", Items: []string{"tool=x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "pack.zip")
+	if code, text, errs := runPack("-agent", otherAgent, "-from", "2090-01-01", "-decision-log", log, "-public-key", key+".pub", "-signing-key", key, "-out", out, ev); code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, text, errs)
+	}
+	if code, text, errs := runVerify("-pack", out, "-public-key", key+".pub"); code != 0 || !strings.Contains(text, "The scope has only decisions, such as approvals") {
+		t.Fatalf("exit %d\n%s%s", code, text, errs)
+	}
+	dir := unpack(t, out)
+	report, err := os.ReadFile(filepath.Join(dir, "report.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"holds approvals or other decisions, but no sessions", "somebody", " evidence.jsonl decisions.jsonl\n"} {
+		if !strings.Contains(string(report), want) {
+			t.Errorf("the report does not say %q", want)
+		}
+	}
+	if code, text, _ := runVerify("-public-key", key+".pub", "-tenant", "default", "-agent", otherAgent, "-from", "2090-01-01",
+		filepath.Join(dir, "evidence.jsonl"), filepath.Join(dir, "decisions.jsonl")); code != 0 {
+		t.Fatalf("exit %d\n%s", code, text)
+	}
+}
+
+func TestPackTextWarnsOfUnsignedRecords(t *testing.T) {
+	for _, unsigned := range []bool{true, false} {
+		var b bytes.Buffer
+		packText(&b, &pack.Info{Signature: "valid", RecordsUnsigned: unsigned})
+		if strings.Contains(b.String(), "THE RECORDS THEMSELVES ARE UNSIGNED") != unsigned {
+			t.Errorf("%v: %s", unsigned, b.String())
+		}
 	}
 }

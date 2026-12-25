@@ -221,4 +221,8 @@ func packText(w io.Writer, info *pack.Info) {
 		fmt.Fprintf(w, "Pack made %s by %s. The source files were %s then.\n", m.Created.Format(time.RFC3339), printable(m.Tool), printable(string(m.Result)))
 	}
 	fmt.Fprintf(w, "Signature of the pack: %s\n", info.Signature)
+	if info.RecordsUnsigned {
+		fmt.Fprint(w, "WARNING: THE RECORDS THEMSELVES ARE UNSIGNED, says the manifest. Only the key of the pack vouches for them.\n"+
+			"If the records should be signed by another key, give its -public-key too.\n")
+	}
 }

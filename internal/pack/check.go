@@ -9,7 +9,7 @@ package pack
 // Data Sinks    : evidence.Report; nothing is written to disk
 // Auth Required : No - an offline check
 // Sensitive Data: Yes - events; the report holds only identities, hashes and positions
-// Known Risks   : the list of zip entries takes memory in proportion to the file
+// Known Risks   : each record takes memory, up to maxLines of them
 // Created       : 2026-12-25
 
 import (
@@ -30,28 +30,38 @@ import (
 
 const (
 	maxEntries = maxProfiles + 5
-	maxTotal   = 4 << 30 // bytes, unpacked
+	maxTotal   = 1<<32 - 2 // bytes, unpacked; from the next number on, a zip file needs 64-bit fields
+	maxLines   = 2_000_000 // of the evidence and the decision log together
 	// maxRatio is how much larger than the zip file its content can be.
 	// Evidence is full of hashes, so it stays far below.
 	maxRatio = 100
 	maxSmall = 4 << 20 // for the manifest and its signature
 )
 
-var errTooLarge = errors.New("the unpacked content is too large")
+var (
+	errTooLarge     = errors.New("the content is too large for a pack")
+	errTooManyLines = fmt.Errorf("%w: more than %d lines", errTooLarge, maxLines)
+)
 
 var entryName = regexp.MustCompile(`^(report\.html|evidence\.jsonl|decisions\.jsonl|manifest\.json|manifest\.sig|profiles/[1-9][0-9]{0,3}\.json)$`)
 
 // budget reads until left is used up. It counts what it reads and does not
 // trust the sizes that the zip file gives.
 type budget struct {
-	r    io.Reader
-	left *int64
+	r     io.Reader
+	left  *int64
+	lines *int // may be nil: lines are not counted
 }
 
 func (b budget) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p[:min(len(p), 64<<10)])
 	if *b.left -= int64(n); *b.left < 0 {
 		return 0, errTooLarge
+	}
+	if b.lines != nil {
+		if *b.lines -= bytes.Count(p[:n], []byte{'\n'}); *b.lines < 0 {
+			return 0, errTooManyLines
+		}
 	}
 	return n, err
 }
@@ -61,6 +71,9 @@ type Info struct {
 	Manifest *Manifest `json:"manifest"` // nil if it is not usable
 	// Signature is "valid", "not checked" or "none", or "not valid".
 	Signature string `json:"signature"`
+	// RecordsUnsigned is true if the only key is that of the pack, whose signed
+	// manifest says that its records have no signatures. So none were checked.
+	RecordsUnsigned bool `json:"records_unsigned,omitempty"`
 }
 
 // Check checks a pack and then its records. v may be nil: then signatures are
@@ -74,12 +87,19 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 	if size > maxTotal {
 		return nil, nil, errTooLarge
 	}
-	z, err := zip.NewReader(r, size)
+	info := &Info{Signature: "none"}
+	z, err := openZip(r, size)
+	if errors.Is(err, errLayout) {
+		problem(evidence.Tampered, "", "%v", err)
+		return c.Report(), info, nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(z.File) > maxEntries {
-		return nil, nil, fmt.Errorf("the zip file has more than %d entries", maxEntries)
+	if err := checkLayout(r, z.File); errors.Is(err, errLayout) {
+		problem(evidence.Tampered, "", "%v", err)
+	} else if err != nil {
+		return nil, nil, err
 	}
 	entries := map[string]*zip.File{}
 	for _, f := range z.File {
@@ -91,7 +111,14 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 		}
 		entries[f.Name] = f
 	}
-	left := min(maxTotal, 1<<20+maxRatio*size)
+	unreadable := func(name string, err error) {
+		st := evidence.Unreadable
+		if errors.Is(err, errLayout) {
+			st = evidence.Tampered
+		}
+		problem(st, name, "%v", err)
+	}
+	left, lines := min(maxTotal, 1<<20+maxRatio*size), maxLines
 	small := func(name string) []byte {
 		f := entries[name]
 		delete(entries, name)
@@ -102,17 +129,16 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 		var b []byte
 		rc, err := f.Open()
 		if err == nil {
-			b, err = io.ReadAll(budget{rc, &limit})
+			b, err = io.ReadAll(budget{rc, &limit, nil})
 			err = errors.Join(err, rc.Close())
 		}
 		if err != nil {
-			problem(evidence.Unreadable, name, "%v", err)
+			unreadable(name, err)
 			return nil
 		}
 		return b
 	}
 
-	info := &Info{Signature: "none"}
 	manifest, sig := small(manifestName), small(signatureName)
 	var m Manifest
 	if json.Unmarshal(manifest, &m) == nil && m.Format > 1 {
@@ -128,8 +154,11 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 	}
 	info.Manifest = &m
 	info.Signature = checkSignature(&m, sig, v, problem)
-	if info.Signature == "valid" && m.SignedRecords == 0 {
-		c.Verifier = nil // the signed manifest says that the records are not signed
+	// [SECURE]: whoever has only the key of the pack must not be able to strip
+	// the signatures that another key made. So any other key that was given
+	// must have signed the records, whatever the manifest says.
+	if info.Signature == "valid" && m.SignedRecords == 0 && slices.Equal(v.KeyIDs(), []string{m.SignedBy}) {
+		c.Verifier, info.RecordsUnsigned = nil, true
 	}
 	c.Scope = &m.Scope
 
@@ -148,8 +177,12 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 		h := cryptosuite.NewHasher()
 		rc, err := f.Open()
 		if err == nil {
-			tee := io.TeeReader(budget{rc, &left}, h)
-			if want.Name == evidenceName || want.Name == decisionsName {
+			count := &lines
+			if want.Name != evidenceName && want.Name != decisionsName {
+				count = nil
+			}
+			tee := io.TeeReader(budget{rc, &left, count}, h)
+			if count != nil {
 				err = c.Read(want.Name, tee)
 			} else {
 				_, err = io.Copy(io.Discard, tee)
@@ -160,7 +193,7 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 			return nil, nil, err
 		}
 		if err != nil {
-			problem(evidence.Unreadable, want.Name, "%v", err)
+			unreadable(want.Name, err)
 		} else if h.Digest() != want.SHA256 {
 			problem(evidence.Tampered, want.Name, "the file does not match its digest in the manifest")
 		}
@@ -178,6 +211,9 @@ func Check(r io.ReaderAt, size int64, v cryptosuite.Verifier, maxLine int) (*evi
 	}
 	rep := c.Report()
 	rep.Limits = append(rep.Limits, "Whoever made the pack chose the source files. "+reportName+" was compared with its digest, not made again from the records.")
+	if info.Signature == "valid" && !info.RecordsUnsigned {
+		rep.Limits = append(rep.Limits, "Each key that you gave counts for the pack and for the records. If the pack has a key of its own, whoever holds it can sign changed records as well. To rule that out, unpack the pack and check the records with only their own key.")
+	}
 	if info.Signature != "valid" {
 		rep.Limits = append(rep.Limits, "The signature of the pack was not checked, or there is none. Whoever can write to the pack can change any file, also "+reportName+", and compute the manifest again.")
 	}

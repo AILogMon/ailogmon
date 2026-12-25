@@ -114,6 +114,7 @@ type Pack struct {
 	Source    *evidence.Report
 	selection *evidence.Selection
 	decisions []evidence.Decision // about the agent
+	decided   bool                // one of them is in the period
 	manifest  Manifest
 }
 
@@ -173,14 +174,13 @@ func New(o Options) (*Pack, error) {
 		}
 	}
 	p.selection = c.Select(&o.Scope)
-	inPeriod := false
+	p.decided = c.DecisionIn(&o.Scope)
 	for _, d := range c.Decisions() {
 		if o.Scope.Names(d.TenantID, d.AgentID) {
 			p.decisions = append(p.decisions, d)
-			inPeriod = inPeriod || o.Scope.InPeriod(d.Time)
 		}
 	}
-	if s := p.selection; s.Anchors+s.OpenEvents+s.LooseFindings == 0 && !inPeriod {
+	if s := p.selection; s.Anchors+s.OpenEvents+s.LooseFindings == 0 && !p.decided {
 		return nil, fmt.Errorf("no records of tenant %q agent %q in this period", o.Scope.TenantID, o.Scope.AgentID)
 	}
 	p.Profiles = slices.DeleteFunc(slices.Clone(o.Profiles), func(pr *profile.Profile) bool { return pr.Agent.ID != o.Scope.AgentID })
@@ -201,16 +201,28 @@ func New(o Options) (*Pack, error) {
 	return p, nil
 }
 
+// sizeLimit is how many more bytes can be written. Check reads no more than
+// that, and up to there the zip file needs no 64-bit fields.
+type sizeLimit int64
+
+func (l *sizeLimit) Write(b []byte) (int, error) {
+	if *l -= sizeLimit(len(b)); *l < 0 {
+		return 0, errTooLarge
+	}
+	return len(b), nil
+}
+
 // Write writes the zip file. Call it once.
 func (p *Pack) Write(w io.Writer) error {
 	z := zip.NewWriter(w)
+	left := sizeLimit(maxTotal)
 	add := func(name string, write func(io.Writer) error) error {
 		f, err := z.Create(name)
 		if err != nil {
 			return err
 		}
 		h := cryptosuite.NewHasher()
-		if err := write(io.MultiWriter(f, h)); err != nil {
+		if err := write(io.MultiWriter(&left, f, h)); err != nil {
 			return err
 		}
 		p.manifest.Files = append(p.manifest.Files, File{name, h.Digest()})
@@ -304,6 +316,7 @@ func (p *Pack) profileRows() []profileRow {
 		files[pr.Agent.Version] = i
 	}
 	last := map[string]int{} // by version, the newest row
+	digests := map[string]string{}
 	var rows []profileRow
 	for _, d := range p.decisions {
 		if d.Action != evidence.ActionProfileInUse || !p.Scope.To.IsZero() && !d.Time.Before(p.Scope.To) {
@@ -318,14 +331,16 @@ func (p *Pack) profileRows() []profileRow {
 			}
 		}
 		if i, ok := last[d.AgentVersion]; ok {
-			if d.Time.Before(p.Scope.From) {
-				rows[i] = row
+			if d.Time.Before(p.Scope.From) && rows[i].LoadedAt.Before(p.Scope.From) {
+				rows[i], digests[d.AgentVersion] = row, d.ProfileDigest
 				continue
 			}
-			if rows[i].File != "" && rows[i].Status != "match" {
-				rows[i].Status = "replaced by a later record"
+			// The content of a version should never change, so say it.
+			if digests[d.AgentVersion] != d.ProfileDigest && (rows[i].Status != "match" || row.Status != "match") {
+				rows[i].Status += "; a later record of this version has another digest"
 			}
 		}
+		digests[d.AgentVersion] = d.ProfileDigest
 		last[d.AgentVersion] = len(rows)
 		rows = append(rows, row)
 	}

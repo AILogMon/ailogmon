@@ -64,6 +64,9 @@ func (c *Checker) limits(rep *Report) []string {
 	if c.Scope != nil {
 		out = append(out, "Only the events in the scope were asked for. If events of an anchor outside it are missing, this is not reported as a problem.")
 	}
+	if c.Scope != nil && c.inScope == 0 && c.DecisionIn(c.Scope) {
+		out = append(out, "No session in the files closed in the scope. The scope has only decisions, such as approvals.")
+	}
 	if rep.Decisions > 0 {
 		out = append(out,
 			"The newest decisions, or a whole decision log, can be removed. To find that, compare the last sequence number and head with values noted elsewhere.",
@@ -681,8 +684,8 @@ func (c *Checker) Report() *Report {
 	}
 	if c.Scope != nil {
 		rep.Scope, rep.OutOfScope = c.Scope, c.noEvents
-		if c.inScope == 0 {
-			c.Add(Issue{Status: Incomplete, Message: "no anchor in the files is in the scope, so no events were asked for: check the tenant, agent and period"})
+		if c.inScope == 0 && !c.DecisionIn(c.Scope) {
+			c.Add(Issue{Status: Incomplete, Message: "no anchor and no decision in the files is in the scope, so no events were asked for: check the tenant, agent and period"})
 		}
 	}
 	for i, f := range c.files {
