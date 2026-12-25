@@ -8,7 +8,7 @@ AILogMon is one binary, `ailogmon`, also shipped as a container image (`ghcr.io/
 
 - Declared profiles: one JSON file per agent version, in one directory. See `examples/profiles/`.
 - An API key that agents or the Collector present. Generate one with `openssl rand -hex 32`.
-- A place for state: the baseline file, its key file (`<baseline-file>.key`) and, if you use it, the CloudWatch checkpoint. In the image this is `/var/lib/ailogmon`.
+- A place for state: the baseline file, its key file (`<baseline-file>.key`) and, if you use them, the CloudWatch checkpoint and the chain state. In the image this is `/var/lib/ailogmon`.
 
 ## Run the container
 
@@ -39,6 +39,39 @@ docker compose logs -f ailogmon
 ## Findings
 
 Findings, and session anchors from the evidence chain, are written as JSON lines to stdout, or to a file with `-out`. By default findings are OCSF 1.3 Detection Finding records (class 2004), which most SIEMs ingest directly: ship the container log or the file with your usual agent (Fluent Bit, CloudWatch agent, Splunk forwarder). `-format native` writes AILogMon's own shape instead. `-events` also writes every normalized event, which `ailogmon verify` needs to check the evidence ([evidence.md](evidence.md)); `-no-info` drops informational findings.
+
+## Signed evidence
+
+By default the evidence hashes have no key, and each start begins a new log. Two flags of `serve` and `import` change that:
+
+| Flag | Effect |
+| --- | --- |
+| `-signing-key FILE` | Signs every session anchor with this private key |
+| `-chain-state FILE` | Continues one evidence log over all runs, so a removed run leaves a gap |
+
+```sh
+ailogmon keygen -out signing.pem     # run once; writes signing.pem and signing.pem.pub
+ailogmon serve -signing-key /etc/ailogmon/signing.pem -chain-state /var/lib/ailogmon/chain.json \
+  -out /var/lib/ailogmon/evidence.jsonl -events ...
+```
+
+Start with a new output file and a new state file when you turn signing on. [evidence.md](evidence.md) explains how to check the files.
+
+**The key**
+
+- `keygen` never replaces a file. Back up the private key as a secret, or make a new one if it is lost: old files need only the old public key.
+- The file must belong to the user that runs AILogMon (65532 in the image). If other users can read it, AILogMon removes their access. If it cannot, for example on a read-only mount, it does not start. So mount a secret with mode 0400 and the right owner.
+- Do not store the private key with the evidence. Whoever has both can make up records. Give the public key to those who check, over another channel.
+- Use one key for each installation.
+- To change the key, stop AILogMon and start it with the new one. The log continues. Keep the old public key: `verify` needs `-public-key` for each key that was used.
+
+**The state file**
+
+- It holds the place in the log, the last hash of each agent, and anchors that may not be in the output yet. It holds no key and no events, but it holds tenant, agent and session IDs. Its mode is 0600.
+- Only one running process can use it. A second one with the same file stops with an error. The lock is on `<file>.lock`, which stays in place. File locks may not work on some network file systems.
+- If the file is damaged, AILogMon does not start. Do not go back to an older copy while you keep newer output: the log would fork, and that looks like tampering. Move the state file away and start a new log instead, and note why. The old log stays valid.
+- For this reason, a backup of the state file is useful only together with the output of the same moment. If the state is lost, nothing in the evidence is lost: the next start begins a new log.
+- Use `-out` with a file. AILogMon then makes sure that the records are on disk before it forgets them. With stdout it only knows that they were handed over.
 
 ## TLS
 
@@ -71,7 +104,7 @@ New AgentCore agents write spans to their own log group; older agents, gateways,
 ## Operations
 
 - **State**: back up `/var/lib/ailogmon`. Losing the baseline file restarts learning. Losing its key file, `baseline.json.key`, makes arguments and destinations that were redacted alert once more (see [baseline.md](baseline.md#redacted-values)). Keep the key file private (mode 0600) and back it up separately from the baseline file if you can: together they allow guessing of redacted values. The state directory must support hard links, which are used to create the key file safely. Losing a CloudWatch checkpoint replays `-cloudwatch-lookback`. With several log groups there is one checkpoint file per group.
-- **Sessions**: a session with no events for 15 minutes (`-session-idle`) is closed and anchored in its agent's chain. On shutdown every open session is anchored. A late event within 24 hours continues the session's chain in a new segment, anchored on its own. Events resent by an exporter are recognised by event ID and recorded once. Events without a session ID are chained per trace.
+- **Sessions**: a session with no events for 15 minutes (`-session-idle`) is closed and anchored in its agent's chain and in the log. On shutdown every open session is anchored. If the output cannot be written, AILogMon logs it and tries the anchors again every minute; lost events and findings are not written again. A late event within 24 hours continues the session's chain in a new segment, anchored on its own. Events resent by an exporter are recognised by event ID and recorded once. Events without a session ID are chained per trace.
 - **Profiles** are read at start; restart to load new ones.
 - **Baseline approvals**: stop the server, then use `ailogmon baseline list|approve` as the same user as the server (see [baseline.md](baseline.md)).
 - **One tenant per process** in this version: the API key maps to `-tenant`.
@@ -80,4 +113,4 @@ New AgentCore agents write spans to their own log group; older agents, gateways,
 
 - Detect only. There is no inline blocking and no automated response yet.
 - State lives in local files, not a database; run one replica.
-- Evidence chains are kept in memory and anchored to the output; they are not yet written to WORM storage.
+- Open sessions are kept in memory. After a crash their events have no anchor. Evidence is not yet written to WORM storage.

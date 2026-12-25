@@ -12,7 +12,11 @@ All cryptographic choices live in one package, [`internal/cryptosuite`](../inter
 | Fingerprints of redacted arguments and destinations in the baseline | `internal/baseline` | HMAC-SHA-256 with a random 256-bit key, cut to 48 bits; key in `<baseline-file>.key` | no: stored fingerprints must keep matching, so `-digest` does not change them |
 | API key comparison | `internal/receiver` | constant-time compare | n/a |
 | TLS for OTLP/HTTP and OTLP/gRPC | `cmd/ailogmon serve` | TLS 1.2+; TLS 1.2 limited to ECDHE with AES-GCM or ChaCha20-Poly1305 | `-tls-min-version 1.2\|1.3`, `-tls-cert`, `-tls-key` |
-| Signing of anchors and profiles | not built yet | interface only (`Signer`, `Verifier`) | later |
+| Signatures of session anchors | `internal/evidence` | Ed25519 | on with `-signing-key`; checked with `verify -public-key` |
+| ID of a signing key (a name, not evidence) | `internal/cryptosuite` | first 128 bits of SHA-256 over the public key in PKIX form | no: a key must keep its ID |
+| ID of an evidence log (a name) | `internal/evidence` | random, at least 128 bits | n/a |
+| Damage check of the `-chain-state` file (it has no key, so it does not stop tampering) | `internal/evidence` | SHA-256 | `-digest` |
+| Signing of profiles | not built yet | interface only | later |
 
 The scenario replay harness uses SHA-256 directly to make deterministic test trace IDs. That is test data, not evidence.
 
@@ -32,11 +36,24 @@ New records use the new algorithm. Existing records keep their label and are ver
 
 **No downgrade:** verification accepts only approved algorithms. A record relabelled as `md5:` or `sha1:`, or with any unknown label, fails verification. To retire an algorithm, remove it from the approved list in `cryptosuite`; records that still use it then fail and must be re-anchored.
 
-## Signing (planned)
+## Signing
 
-`cryptosuite.Signer` and `Verifier` define how anchors and profile hashes will be signed, with the key held in a file, a cloud KMS or an HSM (PKCS#11). The approved signature names are fixed now:
+`-signing-key` signs each session anchor with Ed25519 (RFC 8032), from the Go standard library. It needs no random number per signature, and signing the same anchor twice gives the same bytes. `ailogmon keygen` writes the private key as PKCS #8 PEM with mode 0600, and the public key as PKIX PEM. The private key is not encrypted in its file.
 
-- **Classical:** `ed25519`, `ecdsa-p256`, `ecdsa-p384`, `rsa-pss-3072`.
+The signature is over this text, with line feeds between the parts and none at the end:
+
+```
+ailogmon session anchor signature v1
+ed25519
+<key ID>
+<labelled hash of the anchor>
+```
+
+The first line keeps a signature from being used for another purpose. The algorithm and key ID are signed too, so they cannot be changed. The hash covers all fields of the anchor except the hash and the signature.
+
+`cryptosuite.Signer` and `Verifier` are the interfaces, so the key can later be in a cloud KMS or an HSM (PKCS#11). Signing of profile hashes is planned. The approved signature names are fixed now:
+
+- **Classical:** `ed25519` (built), `ecdsa-p256`, `ecdsa-p384`, `rsa-pss-3072`.
 - **Post-quantum:** `ml-dsa-65` (FIPS 204) and `slh-dsa-sha2-128s` (FIPS 205).
 
 `CheckSignature` rejects any other algorithm before a verifier sees it.

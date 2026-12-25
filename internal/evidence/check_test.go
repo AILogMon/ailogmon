@@ -19,12 +19,14 @@ import (
 )
 
 // recorder writes lines as internal/output does, which cannot be imported here.
+// Its anchors are as older versions wrote them, unless logged is set.
 type recorder struct {
-	t     *testing.T
-	chain *Chain
-	now   time.Time
-	n     int
-	lines []string
+	logged bool
+	t      *testing.T
+	chain  *Chain
+	now    time.Time
+	n      int
+	lines  []string
 }
 
 func newRecorder(t *testing.T) *recorder {
@@ -59,6 +61,13 @@ func (r *recorder) close(agent, sess string) {
 	a, err := r.chain.CloseSession("t", agent, sess, r.now)
 	if err != nil {
 		r.t.Fatal(err)
+	}
+	if !r.logged {
+		a.LogID, a.LogSeq, a.LogPrevHash = "", 0, ""
+		if a.Hash, err = hashJSON(a); err != nil {
+			r.t.Fatal(err)
+		}
+		r.chain.log.Agents[agentKey("t", agent)] = a.Hash
 	}
 	r.lines = append(r.lines, jsonLine(r.t, map[string]any{"type": "session_anchor", "anchor": a}))
 }

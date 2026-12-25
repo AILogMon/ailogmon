@@ -9,17 +9,21 @@ package evidence
 // Data Sinks    : Report, whose strings may hold file content; quote them for a terminal
 // Auth Required : No - an offline check of files the caller can read
 // Sensitive Data: Yes - events; the report holds only identities, hashes and positions
-// Known Risks   : without signatures, some removed, added or rewritten records cannot be shown (Limits)
+// Known Risks   : some removed, added or rewritten records cannot be shown (limits)
 // Created       : 2026-12-25
 
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -51,14 +55,36 @@ const (
 	maxText = 256
 )
 
-// Limits says what a check without signatures cannot show.
-var Limits = []string{
-	"Each start of AILogMon begins a new chain for each agent. If a whole run was removed, this check cannot show it.",
-	"Agents are not linked to each other. If all records of one agent were removed, this check cannot show it.",
-	"In each run, an agent's newest sessions can be removed together with their anchors, also from the middle of the file. So can its newest events that have no anchor yet. This check cannot show it.",
-	"Records are not signed. Someone who can append to the file can add a whole run, or a session after an agent's newest anchor, with correct hashes.",
-	"Someone who can rewrite the whole file can change anything and recompute every hash.",
-	"Findings are not chained. This check does not show if a finding was changed, added or removed.",
+// limits says what this check cannot show. It depends on what the files hold
+// and what was checked.
+func (c *Checker) limits(rep *Report) []string {
+	var out []string
+	if c.unlogged == 0 && len(rep.Logs) == 0 {
+		out = append(out, "The files have no anchors. If whole sessions, agents or runs were removed, this check cannot show it.")
+	}
+	if c.unlogged > 0 {
+		out = append(out,
+			"Anchors without a log ID, from an older version: each start of AILogMon began a new chain for each agent. If a whole run was removed, this check cannot show it.",
+			"In the same way, agents are not linked to each other there. If all records of one agent were removed, this check cannot show it.",
+			"There, an agent's newest sessions in each run can be removed together with their anchors, also from the middle of the file. This check cannot show it.")
+	}
+	if len(rep.Logs) > 0 {
+		out = append(out,
+			"The newest anchors of each log can be removed together with their events. To find that, compare the last sequence number and head of the log with values noted elsewhere.",
+			"If all records of a log were removed, this check cannot show it. Without -chain-state each start of AILogMon is a log of its own, so this can be a whole run.")
+	}
+	out = append(out, "Events that have no anchor yet can be removed, from the newest back. This check cannot show it.")
+	if rep.SignaturesChecked {
+		out = append(out,
+			"Whoever holds the signing key can sign anything. Keep it apart from the files.",
+			"Records of another log that is signed with the same key can be added. Use one key for each installation.",
+			"Events that no anchor covers are not signed. Someone who can write to the file can change or add them.")
+	} else {
+		out = append(out,
+			"No signatures were checked. Someone who can append to the file can add a whole run, a session after the newest anchor, or more events to a session that is already anchored, with correct hashes.",
+			"Someone who can rewrite the whole file can change anything and recompute every hash.")
+	}
+	return append(out, "Findings are not chained or signed. This check does not show if a finding was changed, added or removed.")
 }
 
 // Issue is one problem. Line is 0 when the issue is about a whole file.
@@ -89,7 +115,8 @@ type AgentSummary struct {
 	TenantID string `json:"tenant_id"`
 	AgentID  string `json:"agent_id"`
 	// Starts is how many agent chains begin at the zero digest: one for each
-	// run of AILogMon that anchored a session of this agent.
+	// log with an anchor of this agent. Without a state file, each run of
+	// AILogMon is a log.
 	Starts        int `json:"starts"`
 	Anchors       int `json:"anchors"`
 	Sessions      int `json:"sessions"`
@@ -97,6 +124,15 @@ type AgentSummary struct {
 	Events        int `json:"events"`
 	// AnchoredEvents is how many events an anchor covers.
 	AnchoredEvents int `json:"anchored_events"`
+}
+
+// LogSummary shows where one log begins and ends in the files.
+type LogSummary struct {
+	LogID    string `json:"log_id"`
+	FirstSeq uint64 `json:"first_seq"`
+	LastSeq  uint64 `json:"last_seq"`
+	// Head is the hash of the last anchor.
+	Head string `json:"head"`
 }
 
 // Report is the result of a check. File names and identities come from
@@ -112,6 +148,10 @@ type Report struct {
 	// them can look as if one was removed.
 	LongLines int             `json:"long_lines"`
 	Agents    []*AgentSummary `json:"agents"`
+	Logs      []LogSummary    `json:"logs"`
+	// SignedAnchors is how many anchors have a signature, valid or not.
+	SignedAnchors     int  `json:"signed_anchors"`
+	SignaturesChecked bool `json:"signatures_checked"`
 	// IssueCounts counts every issue; Issues lists up to MaxIssues of each status.
 	IssueCounts map[Status]int `json:"issue_counts"`
 	Issues      []Issue        `json:"issues"`
@@ -161,7 +201,12 @@ type record struct {
 	count         int
 	segment       int
 	closedAt      time.Time
-	runHasEvents  bool // on a root: the run also wrote its events
+	written       bool // the anchor says that its events were written
+	logID         string
+	logSeq        uint64
+	logPrev       string
+	signature     string // as in the file, with its key
+	runHasEvents  bool   // on a root: the run also wrote its events
 	eventsMissing bool
 }
 
@@ -184,6 +229,8 @@ type Checker struct {
 	// MaxLine is the longest line to read, in bytes. A longer line is
 	// skipped and reported.
 	MaxLine int
+	// Verifier, if set, must accept the signature of every anchor.
+	Verifier cryptosuite.Verifier
 
 	files    []FileSummary
 	agents   map[agentID]*agentState
@@ -191,6 +238,8 @@ type Checker struct {
 	events   chainSet
 	anchors  chainSet
 	findings []findingRef
+	signed   int
+	unlogged int // anchors without a place in a log
 	counts   map[Status]int
 	issues   []Issue
 }
@@ -342,7 +391,9 @@ func (c *Checker) line(at position, b []byte) {
 			return
 		}
 		r := &record{position: at, session: c.session(a.TenantID, a.AgentID, a.SessionID), hash: a.Hash, prev: a.PrevHash,
-			final: a.SessionFinalHash, count: a.SessionEvents, segment: a.Segment, closedAt: a.ClosedAt}
+			final: a.SessionFinalHash, count: a.SessionEvents, segment: a.Segment, closedAt: a.ClosedAt,
+			written: a.EventsWritten, logID: a.LogID, logSeq: a.LogSeq, logPrev: a.LogPrevHash}
+		c.checkSignature(r, a)
 		c.content(r, raw, anchorFields, `,"hash":""`)
 		c.add(&c.anchors, r)
 	case "finding":
@@ -388,17 +439,36 @@ func fieldsOf(v any) map[string]bool {
 
 var eventFields, anchorFields = fieldsOf(event.Event{}), fieldsOf(Anchor{})
 
+// checkSignature checks an anchor's signature if there is a Verifier.
+func (c *Checker) checkSignature(r *record, a Anchor) {
+	if a.Signature != nil {
+		c.signed++
+		// A Signature is two strings and bytes, so this cannot fail.
+		b, _ := json.Marshal(a.Signature)
+		r.signature = `,"signature":` + string(b)
+	}
+	if c.Verifier == nil {
+		return
+	}
+	if a.Signature == nil {
+		c.issue(Tampered, r.position, r.session, "the anchor is not signed")
+	} else if err := cryptosuite.CheckSignature(context.Background(), c.Verifier, a.Hash, *a.Signature); err != nil {
+		c.issue(Tampered, r.position, r.session, "signature: %s", clip(err.Error()))
+	}
+}
+
 // content checks a record's hash over its bytes as they are in the file,
 // not over a decoded copy, so anything a decoder would drop still counts.
 // emptyHash is what stands in place of the hash member in the hashed form.
 func (c *Checker) content(r *record, raw []byte, known map[string]bool, emptyHash string) {
 	// A quote inside a JSON string is escaped, so this text can only be the
-	// two members themselves.
+	// members themselves. The signature must be as it would be written again,
+	// so it has only one form.
 	prev := `"prev_hash":"` + r.prev + `"`
-	links := []byte(prev + `,"hash":"` + r.hash + `"`)
+	links := []byte(prev + `,"hash":"` + r.hash + `"` + r.signature)
 	if r.hash == "" || r.prev == "" || bytes.Count(raw, links) != 1 {
 		r.bad = true
-		c.issue(Tampered, r.position, r.session, "hash and prev_hash are missing or not as AILogMon writes them")
+		c.issue(Tampered, r.position, r.session, "hash, prev_hash or signature are missing or not as AILogMon writes them")
 	} else {
 		err := cryptosuite.Verify(r.hash, bytes.Replace(raw, links, []byte(prev+emptyHash), 1))
 		r.bad = err != nil
@@ -426,9 +496,14 @@ func (c *Checker) content(r *record, raw []byte, known map[string]bool, emptyHas
 }
 
 // add files a record under the hash it claims. Of two records with one hash
-// it keeps the one whose content matches.
+// it keeps the one whose content matches. A good anchor of a log may be
+// repeated with the same bytes: after a crash AILogMon writes the last ones
+// again.
 func (c *Checker) add(set *chainSet, r *record) {
 	if old := set.byHash[r.hash]; old != nil {
+		if r.logID != "" && !r.bad && !old.bad && r.signature == old.signature {
+			return
+		}
 		c.issue(Tampered, r.position, r.session, "this %s has the same hash as %s: a duplicated line", set.kind, c.where(old))
 		if r.bad || !old.bad {
 			return
@@ -496,7 +571,8 @@ func (c *Checker) Report() *Report {
 	c.checkEvents()
 	c.checkMissing()
 
-	rep := &Report{Result: Verified, Files: c.files, IssueCounts: c.counts, Limits: Limits, Agents: []*AgentSummary{}, Issues: []Issue{}}
+	rep := &Report{Result: Verified, Files: c.files, IssueCounts: c.counts, Logs: c.checkLogs(),
+		SignedAnchors: c.signed, SignaturesChecked: c.Verifier != nil, Agents: []*AgentSummary{}, Issues: []Issue{}}
 	for _, f := range c.findings {
 		if c.events.byHash[f.hash] == nil {
 			rep.UnmatchedFindings++
@@ -536,6 +612,7 @@ func (c *Checker) Report() *Report {
 		return a.Message < b.Message
 	})
 	rep.Issues = append(rep.Issues, c.issues...)
+	rep.Limits = c.limits(rep)
 	if len(c.files) == 0 {
 		rep.Result = Incomplete
 	}
@@ -599,6 +676,40 @@ func (c *Checker) checkAnchors() {
 	}
 }
 
+// checkLogs checks that the anchors of each log are complete from sequence
+// number 1 on, and that each one names the anchor before it.
+func (c *Checker) checkLogs() []LogSummary {
+	logs := map[string][]*record{}
+	for _, a := range c.anchors.list {
+		if a.logID == "" && a.logSeq == 0 && a.logPrev == "" && !a.written {
+			c.unlogged++
+			continue
+		}
+		logs[a.logID] = append(logs[a.logID], a)
+	}
+	out := []LogSummary{}
+	for _, id := range slices.Sorted(maps.Keys(logs)) {
+		list := logs[id]
+		slices.SortStableFunc(list, func(a, b *record) int { return cmp.Compare(a.logSeq, b.logSeq) })
+		seq, head := uint64(0), ""
+		for _, a := range list {
+			switch {
+			case id == "" || a.logSeq == 0 || cryptosuite.IsZero(a.logPrev) != (a.logSeq == 1):
+				c.issue(Tampered, a.position, a.session, "the place of this anchor in the log is not as AILogMon writes it")
+			case a.logSeq == seq:
+				c.issue(Tampered, a.position, a.session, "fork: more than one anchor has sequence number %d in log %q", seq, clip(id))
+			case a.logSeq != seq+1:
+				c.issue(Tampered, a.position, a.session, "anchors %d to %d of log %q are missing", seq+1, a.logSeq-1, clip(id))
+			case seq > 0 && a.logPrev != head:
+				c.issue(Tampered, a.position, a.session, "the anchor does not follow anchor %d of log %q", seq, clip(id))
+			}
+			seq, head = a.logSeq, a.hash
+		}
+		out = append(out, LogSummary{LogID: clip(id), FirstSeq: list[0].logSeq, LastSeq: seq, Head: clip(head)})
+	}
+	return out
+}
+
 // checkEvents reports missing events and events that no anchor covers.
 func (c *Checker) checkEvents() {
 	var open []*sessionState
@@ -638,8 +749,9 @@ func (c *Checker) checkEvents() {
 }
 
 // checkMissing decides what it means that an anchor's last event is not in
-// the files. -events holds for a whole run, so a run that wrote the events
-// of one session wrote them all.
+// the files. An anchor of a log says if its events were written. For an older
+// one, -events holds for a whole run, so a run that wrote the events of one
+// session wrote them all.
 func (c *Checker) checkMissing() {
 	// An event that follows an anchored one is of the same run, so that run
 	// wrote its events.
@@ -659,6 +771,10 @@ func (c *Checker) checkMissing() {
 	for _, a := range c.anchors.list {
 		switch {
 		case !a.eventsMissing:
+		case a.written:
+			c.issue(Tampered, a.position, a.session, "the last event this anchor covers is missing, but the anchor says that its events were written")
+		case a.logID != "":
+			c.issue(Incomplete, a.position, a.session, "the events of this anchor are not in the files: written without -events")
 		case a.root.runHasEvents:
 			c.issue(Tampered, a.position, a.session, "the last event this anchor covers is missing, but other events of the same run are in the files")
 		default:

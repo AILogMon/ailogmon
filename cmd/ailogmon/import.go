@@ -77,15 +77,12 @@ message). Lines holding logs or metrics are skipped.
 		if err != nil {
 			return err
 		}
-		defer eng.closer.Close()
+		defer eng.close()
 		handle = func(req *coltracepb.ExportTraceServiceRequest) error {
 			return eng.pipeline.Traces(ef.tenant, req.GetResourceSpans())
 		}
 		finish = func() error {
-			anchors, err := eng.chain.CloseIdle(0, time.Now())
-			for _, a := range anchors {
-				eng.out.Anchor(a)
-			}
+			err := eng.anchorIdle(0, time.Now())
 			if eng.baseline != nil {
 				// Files may hold any period: close every session.
 				eng.baseline.CloseIdle(0, time.Now().AddDate(100, 0, 0))

@@ -70,7 +70,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer eng.closer.Close()
+	defer eng.close()
 	keys := map[string]string{}
 	if key != "" {
 		keys[key] = ef.tenant
@@ -145,12 +145,8 @@ loop:
 		case runErr = <-errc:
 			break loop
 		case now := <-tick.C:
-			anchors, err := eng.chain.CloseIdle(*idle, now)
-			if err != nil {
+			if err := eng.anchorIdle(*idle, now); err != nil {
 				log.Print(err)
-			}
-			for _, a := range anchors {
-				eng.out.Anchor(a)
 			}
 			if eng.baseline != nil {
 				eng.baseline.CloseIdle(*idle, now)
@@ -176,10 +172,7 @@ loop:
 	// no event reaches the chain after its sessions are closed below.
 	pwg.Wait()
 	// Anchor every open session so no evidence is left unanchored.
-	anchors, err := eng.chain.CloseIdle(0, time.Now())
-	for _, a := range anchors {
-		eng.out.Anchor(a)
-	}
+	err = eng.anchorIdle(0, time.Now())
 	if eng.baseline != nil {
 		eng.baseline.CloseIdle(0, time.Now())
 	}

@@ -8,8 +8,8 @@ import (
 	"fmt"
 )
 
-// Signature algorithm names. None is implemented in this version; they fix
-// the names that signed records and configuration will use.
+// Signature algorithm names. Only Ed25519 is implemented in this version; the
+// others fix the names that later ones will use.
 const (
 	SigEd25519        = "ed25519"           // RFC 8032
 	SigECDSAP256      = "ecdsa-p256"        // FIPS 186-5, SHA-256
