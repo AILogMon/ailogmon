@@ -50,6 +50,14 @@ The report shows for each log its ID, its first and last sequence number, and it
 
 A log that does not begin at sequence number 1 is `TAMPERED`, because the anchors before it are missing.
 
+## Check one agent or period
+
+`-tenant`, `-agent`, `-from` and `-to` set a scope. Session anchors outside it need no events in the files, but their hashes, links and signatures are still checked. An event that is missing inside the scope is still `TAMPERED`, and events outside it are checked if they are there. The report says that a scope was used. If no anchor and no decision is in the scope, the result is `INCOMPLETE`. If only decisions are, the output says that there are no sessions.
+
+An anchor is in the period if its `closed_at` is at `-from` or later and before `-to`. Both take a date, which means 0:00 UTC, or an RFC 3339 time.
+
+You need this for the evidence in an [evidence pack](evidence-pack.md). `ailogmon verify -pack pack.zip` checks a whole pack.
+
 ## Results
 
 | Result | Exit code | Meaning |
@@ -130,6 +138,8 @@ Also send the records to storage that nobody can change afterwards, and limit wh
 | `logs` | For each log: `log_id`, `first_seq`, `last_seq`, `head` |
 | `signed_anchors`, `signatures_checked` | Number of anchors with a signature, valid or not, and whether `-public-key` was given |
 | `decisions`, `signed_decisions`, `decision_logs` | The same for decisions |
+| `scope`, `out_of_scope` | Only with a scope: the scope, and the number of anchors outside it without events in the files |
+| `pack` | Only with `-pack`: `manifest`, and `signature` (`valid`, `not valid`, `not checked` or `none`) |
 | `issues` | `status`, `file`, `line`, `tenant_id`, `agent_id`, `session_id`, `message` |
 | `issue_counts` | Number of problems of each kind |
 | `limits` | What this check cannot show |

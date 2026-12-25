@@ -14,6 +14,8 @@ All cryptographic choices live in one package, [`internal/cryptosuite`](../inter
 | TLS for OTLP/HTTP and OTLP/gRPC | `cmd/ailogmon serve` | TLS 1.2+; TLS 1.2 limited to ECDHE with AES-GCM or ChaCha20-Poly1305 | `-tls-min-version 1.2\|1.3`, `-tls-cert`, `-tls-key` |
 | Digest of a profile file in the decision log | `cmd/ailogmon` | SHA-256 | `-digest` |
 | Signatures of session anchors and decisions | `internal/evidence` | Ed25519 | on with `-signing-key`; checked with `verify -public-key` |
+| Digests of the files in an evidence pack, of its source files and of its manifest | `internal/pack` | SHA-256 | no: people check them with `sha256sum` |
+| Signature of an evidence pack | `internal/pack` | Ed25519 | on with `pack -signing-key`; checked with `verify -pack -public-key` |
 | ID of a signing key (a name, not evidence) | `internal/cryptosuite` | first 128 bits of SHA-256 over the public key in PKIX form | no: a key must keep its ID |
 | ID of an evidence log (a name) | `internal/evidence` | random, at least 128 bits | n/a |
 | Damage check of the `-chain-state` file (it has no key, so it does not stop tampering) | `internal/evidence` | SHA-256 | `-digest` |
@@ -52,7 +54,7 @@ ed25519
 <labelled hash of the anchor>
 ```
 
-For a decision the first line is `ailogmon decision signature v1`, and the hash is that of the decision. So a signature of one kind of record is not valid for the other. The algorithm and key ID are signed too, so they cannot be changed. The hash covers all fields of the record except the hash and the signature.
+For a decision the first line is `ailogmon decision signature v1`, and the hash is that of the decision. For an [evidence pack](evidence-pack.md) it is `ailogmon evidence pack signature v1`, and the hash is the `digest` of its manifest. So a signature of one kind of record is not valid for another. The algorithm and key ID are signed too, so they cannot be changed. The hash covers all fields of the record except the hash and the signature.
 
 `cryptosuite.Signer` and `Verifier` are the interfaces, so the key can later be in a cloud KMS or an HSM (PKCS#11). Signing of profile hashes is planned. The approved signature names are fixed now:
 

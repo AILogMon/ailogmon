@@ -126,6 +126,17 @@ func SumWith(name string, data ...[]byte) (string, error) {
 	return name + ":" + hex.EncodeToString(b), nil
 }
 
+// Hasher makes the labelled SHA-256 digest of what is written to it. It does
+// not follow SetDigest: it is for whole files, which people check with
+// sha256sum.
+type Hasher struct{ hash.Hash }
+
+// NewHasher returns a Hasher.
+func NewHasher() Hasher { return Hasher{sha256.New()} }
+
+// Digest returns the labelled digest of everything written so far.
+func (h Hasher) Digest() string { return SHA256 + ":" + hex.EncodeToString(h.Sum(nil)) }
+
 // Parse splits a labelled digest into algorithm and hex value.
 func Parse(labelled string) (name, value string, err error) {
 	name, value, ok := strings.Cut(labelled, ":")

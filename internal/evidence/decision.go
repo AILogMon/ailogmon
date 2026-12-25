@@ -246,10 +246,23 @@ func ReadDecisions(path string, v cryptosuite.Verifier) (_ []Decision, err error
 	if rep.Events+rep.Anchors+rep.Findings > 0 {
 		return nil, errors.New("the file holds other records than decisions")
 	}
+	return c.Decisions(), nil
+}
+
+// DecisionIn reports whether a decision about the agent was made in the period.
+func (c *Checker) DecisionIn(s *Scope) bool {
+	return slices.ContainsFunc(c.decisions.list, func(r *record) bool {
+		return s.Names(r.decision.TenantID, r.decision.AgentID) && s.InPeriod(r.decision.Time)
+	})
+}
+
+// Decisions returns the decisions that were read, sorted by sequence number.
+// They are only as good as the Report says.
+func (c *Checker) Decisions() []Decision {
 	out := make([]Decision, 0, len(c.decisions.list))
 	for _, r := range c.decisions.list {
 		out = append(out, *r.decision)
 	}
-	slices.SortFunc(out, func(a, b Decision) int { return cmp.Compare(a.Seq, b.Seq) })
-	return out, nil
+	slices.SortStableFunc(out, func(a, b Decision) int { return cmp.Compare(a.Seq, b.Seq) })
+	return out
 }

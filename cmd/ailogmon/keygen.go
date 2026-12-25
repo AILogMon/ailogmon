@@ -55,14 +55,21 @@ func keygen(args []string, stdout io.Writer) (err error) {
 	return err
 }
 
-// createFile writes a new file, and removes it again if that fails.
 func createFile(root *os.Root, name string, b []byte, mode os.FileMode) error {
+	return createWith(root, name, mode, func(f *os.File) error {
+		_, err := f.Write(b)
+		return err
+	})
+}
+
+// createWith lets write fill a new file, and removes it again if that fails.
+func createWith(root *os.Root, name string, mode os.FileMode, write func(*os.File) error) error {
 	// [SECURE]: O_EXCL fails if the name exists, also as a link.
-	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, mode)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(b)
+	err = write(f)
 	if err == nil {
 		err = f.Sync()
 	}

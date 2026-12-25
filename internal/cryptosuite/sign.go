@@ -35,6 +35,7 @@ type Purpose string
 const (
 	ForAnchor   Purpose = "ailogmon session anchor signature v1"
 	ForDecision Purpose = "ailogmon decision signature v1"
+	ForPack     Purpose = "ailogmon evidence pack signature v1"
 )
 
 // Signature is a detached signature with what is needed to check it.
@@ -56,6 +57,8 @@ type Signer interface {
 // Verifier checks signatures for the keys it knows.
 type Verifier interface {
 	Verify(ctx context.Context, p Purpose, labelledDigest string, sig Signature) error
+	// KeyIDs returns the IDs of these keys, sorted.
+	KeyIDs() []string
 }
 
 // CheckSignature rejects signatures with an unapproved algorithm before

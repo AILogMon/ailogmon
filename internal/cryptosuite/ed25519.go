@@ -23,6 +23,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // Errors for malformed keys. They never quote the key.
@@ -128,6 +130,8 @@ func ParseVerifier(publicPEMs ...[]byte) (Verifier, error) {
 	}
 	return v, nil
 }
+
+func (v ed25519Verifier) KeyIDs() []string { return slices.Sorted(maps.Keys(v)) }
 
 func (v ed25519Verifier) Verify(_ context.Context, p Purpose, labelledDigest string, sig Signature) error {
 	if sig.Algorithm != SigEd25519 {

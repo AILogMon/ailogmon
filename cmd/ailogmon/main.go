@@ -8,6 +8,7 @@
 //	ailogmon baseline  list learned baselines or approve pending behaviour
 //	ailogmon decisions  print who approved what, when and why
 //	ailogmon verify  check evidence files offline
+//	ailogmon pack    put the evidence of one agent and period in a zip file
 //	ailogmon keygen  create a key that signs session anchors and decisions
 //
 // Run "ailogmon <command> -h" for flags.
@@ -39,6 +40,8 @@ func main() {
 		err = decisionsCmd(os.Args[2:], os.Stdout)
 	case "verify":
 		os.Exit(verifyCmd(os.Args[2:], os.Stdout, os.Stderr))
+	case "pack":
+		os.Exit(packCmd(os.Args[2:], os.Stdout, os.Stderr))
 	case "keygen":
 		err = keygen(os.Args[2:], os.Stdout)
 	case "version", "-version", "--version":
@@ -65,6 +68,7 @@ commands:
   baseline list learned baselines, or approve pending behaviour
   decisions print who approved what, when and why, from a decision log
   verify   check evidence files and decision logs offline
+  pack     put the evidence of one agent and period, with a report, in a zip file
   keygen   create a key pair to sign session anchors and decisions with
   health   check that a running server answers (for container health checks)
   version  print the version
