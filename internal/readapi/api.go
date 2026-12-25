@@ -136,7 +136,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_, _ = w.Write(b)
+	// The encoder escapes HTML characters also in records kept as they were.
+	_ = json.NewEncoder(w).Encode(json.RawMessage(b))
 }
 
 // answer returns the body for a request. Call release once it is written.

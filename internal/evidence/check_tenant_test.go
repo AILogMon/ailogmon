@@ -206,7 +206,7 @@ func TestCheckTenantAndScope(t *testing.T) {
 		lines = append(lines, jsonLine(t, map[string]any{"type": "event", "event": e}), anchors[i])
 	}
 	// Only anchors of b are in the period, and only those of a are asked for.
-	want(t, checkTenant(t, "a", &Scope{From: time.Unix(2, 0)}, nil, lines), Incomplete, "no anchor in the files is in the scope")
+	want(t, checkTenant(t, "a", &Scope{From: time.Unix(2, 0)}, nil, lines), Incomplete, "no anchor and no decision in the files is in the scope")
 	// All anchors are outside the scope and without events, but one is of a.
 	if rep := checkTenant(t, "a", &Scope{From: time.Unix(9, 0)}, nil, anchors); rep.OutOfScope != 1 {
 		t.Errorf("out of scope: %d", rep.OutOfScope)
