@@ -9,7 +9,7 @@ package evidence
 // Data Sinks    : Report, whose strings may hold file content; quote them for a terminal
 // Auth Required : No - an offline check of files the caller can read
 // Sensitive Data: Yes - events; the report holds only identities, hashes and positions
-// Known Risks   : without signatures, whoever rewrites a whole file can recompute it (Limits)
+// Known Risks   : without signatures, some removed, added or rewritten records cannot be shown (Limits)
 // Created       : 2026-12-25
 
 import (
@@ -53,9 +53,11 @@ const (
 
 // Limits says what a check without signatures cannot show.
 var Limits = []string{
-	"Each start of AILogMon begins a new chain. If a whole run was removed, this check cannot show it.",
-	"If the newest records at the end were removed, this check cannot show it.",
-	"Records are not signed. Someone who can rewrite the whole file can recompute every hash.",
+	"Each start of AILogMon begins a new chain for each agent. If a whole run was removed, this check cannot show it.",
+	"Agents are not linked to each other. If all records of one agent were removed, this check cannot show it.",
+	"In each run, an agent's newest sessions can be removed together with their anchors, also from the middle of the file. So can its newest events that have no anchor yet. This check cannot show it.",
+	"Records are not signed. Someone who can append to the file can add a whole run, or a session after an agent's newest anchor, with correct hashes.",
+	"Someone who can rewrite the whole file can change anything and recompute every hash.",
 	"Findings are not chained. This check does not show if a finding was changed, added or removed.",
 }
 
@@ -78,6 +80,8 @@ type FileSummary struct {
 	Events   int    `json:"events"`
 	Anchors  int    `json:"anchors"`
 	Findings int    `json:"findings"`
+	// LongLines is how many lines were longer than MaxLine and not read.
+	LongLines int `json:"long_lines"`
 }
 
 // AgentSummary counts one agent's records and chains.
@@ -98,13 +102,16 @@ type AgentSummary struct {
 // Report is the result of a check. File names and identities come from
 // outside, so quote them before printing them to a terminal.
 type Report struct {
-	Result            Status          `json:"result"`
-	Files             []FileSummary   `json:"files"`
-	Events            int             `json:"events"`
-	Anchors           int             `json:"anchors"`
-	Findings          int             `json:"findings"`
-	UnmatchedFindings int             `json:"unmatched_findings"`
-	Agents            []*AgentSummary `json:"agents"`
+	Result            Status        `json:"result"`
+	Files             []FileSummary `json:"files"`
+	Events            int           `json:"events"`
+	Anchors           int           `json:"anchors"`
+	Findings          int           `json:"findings"`
+	UnmatchedFindings int           `json:"unmatched_findings"`
+	// LongLines is how many lines were too long to read. The records around
+	// them can look as if one was removed.
+	LongLines int             `json:"long_lines"`
+	Agents    []*AgentSummary `json:"agents"`
 	// IssueCounts counts every issue; Issues lists up to MaxIssues of each status.
 	IssueCounts map[Status]int `json:"issue_counts"`
 	Issues      []Issue        `json:"issues"`
@@ -256,6 +263,7 @@ func (c *Checker) Read(name string, r io.Reader) error {
 		text := bytes.TrimSpace(line)
 		switch {
 		case tooLong:
+			c.files[at.file].LongLines++
 			c.issue(Unreadable, at, nil, "line is longer than %d bytes", c.MaxLine)
 		case len(text) == 0:
 		case json.Valid(text):
@@ -499,6 +507,7 @@ func (c *Checker) Report() *Report {
 		rep.Events += f.Events
 		rep.Anchors += f.Anchors
 		rep.Findings += f.Findings
+		rep.LongLines += f.LongLines
 		if f.Events+f.Anchors == 0 {
 			c.issue(Incomplete, position{file: i}, nil, "the file has no evidence records")
 		}
@@ -600,12 +609,14 @@ func (c *Checker) checkEvents() {
 			s.agent.SessionStarts++
 		}
 		if e.missing {
-			// Two events of a session can be written out of order, so a crash
-			// can lose one just before the last. Anything else is a removal.
-			if e.covered || e.children > 0 {
+			// The pipeline chains and writes an event in separate steps, so a
+			// crash or a live file can lack an event while any number of later
+			// ones are written. An anchor closes that gap: it is written only
+			// after its session was idle or the server stopped.
+			if e.covered {
 				c.issue(Tampered, e.position, s, "the event before this one is missing")
 			} else {
-				c.issue(Incomplete, e.position, s, "the event before this last one is missing: removed, or not yet written at a crash")
+				c.issue(Incomplete, e.position, s, "the event before this one is missing, and no anchor follows: removed, or not written yet at a crash or in a live file")
 			}
 		}
 		if e.covered {
@@ -630,10 +641,18 @@ func (c *Checker) checkEvents() {
 // the files. -events holds for a whole run, so a run that wrote the events
 // of one session wrote them all.
 func (c *Checker) checkMissing() {
+	// An event that follows an anchored one is of the same run, so that run
+	// wrote its events.
+	followed := map[string]bool{}
+	for _, e := range c.events.list {
+		if e.missing {
+			followed[e.prev] = true
+		}
+	}
 	for _, a := range c.anchors.list {
 		// Events of this session from before the anchor, but not covered by
 		// it, are what is left of the anchored ones.
-		if a.eventsMissing && a.session.open > 0 && !a.session.oldest.After(a.closedAt) {
+		if a.eventsMissing && (followed[a.final] || a.session.open > 0 && !a.session.oldest.After(a.closedAt)) {
 			a.root.runHasEvents = true
 		}
 	}

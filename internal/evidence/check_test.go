@@ -344,15 +344,78 @@ func TestCheckIncomplete(t *testing.T) {
 	want(t, verifyLines(t, r.lines[:3]), Incomplete, "no anchor covers this event (3 in this session)")
 	want(t, verifyLines(t, r.lines[3:]), Incomplete, "written without -events, or all removed")
 	want(t, verifyText(t, r.lines[0]+"\n"+r.lines[1][:40]), Incomplete, "cut short")
-	// Without an anchor, one missing event before the last can be a crash
-	// between two writes. More events after the gap cannot.
-	want(t, verifyLines(t, []string{r.lines[0], r.lines[2]}), Incomplete, "not yet written")
-	want(t, verifyLines(t, r.lines[1:3]), Tampered, "missing")
+	// Events are chained and written in separate steps, so a crash or a live
+	// file can lack one while several later ones are written. Only an anchor
+	// after the gap contradicts that.
+	want(t, verifyLines(t, []string{r.lines[0], r.lines[2]}), Incomplete, "removed, or not written yet")
+	want(t, verifyLines(t, r.lines[1:3]), Incomplete, "removed, or not written yet")
+	want(t, verifyLines(t, r.lines[1:]), Tampered, "the event before this one is missing")
 	for _, text := range []string{"", "\n\n", `{"class_uid":2004}` + "\n"} {
 		want(t, verifyText(t, text), Incomplete, "no evidence records")
 	}
 	want(t, NewChecker().Report(), Incomplete, "")
 	want(t, verifyLines(t, append(slices.Clone(r.lines), `{"type":"later"}`, `[1]`)), Incomplete, "not a record")
+}
+
+// An event that an anchor covers was removed, and open events follow it.
+func TestCheckMissingAnchoredEventBeforeOpenOnes(t *testing.T) {
+	r := newRecorder(t)
+	r.event("a", "s")
+	r.close("a", "s")
+	r.event("a", "s")
+	r.event("a", "s")
+	want(t, verifyLines(t, r.lines[1:]), Tampered, "last event this anchor covers is missing")
+}
+
+// These tests document Limits: the check cannot show these changes. If one
+// fails because the check now finds the change, update Limits and the docs.
+func TestCheckLimitsRemoved(t *testing.T) {
+	r := newRecorder(t)
+	r.event("a", "s1")
+	r.close("a", "s1")
+	r.event("a", "s2") // 2, 3: the newest session of a, in the middle
+	r.close("a", "s2")
+	r.event("b", "s1")
+	r.close("b", "s1")
+	r.restart()
+	r.event("b", "s2")
+	r.close("b", "s2")
+	want(t, verifyLines(t, r.lines), Verified, "")
+	want(t, verifyLines(t, r.lines[4:]), Verified, "")                                // all of agent a
+	want(t, verifyLines(t, slices.Delete(slices.Clone(r.lines), 2, 4)), Verified, "") // newest session of a
+	want(t, verifyLines(t, r.lines[:6]), Verified, "")                                // the last run
+	// An older session is linked, so its removal shows.
+	want(t, verifyLines(t, r.lines[2:]), Tampered, "anchor before this one is missing")
+	// Newest events without an anchor.
+	r.event("b", "s2")
+	want(t, verifyLines(t, r.lines), Incomplete, "no anchor covers")
+	want(t, verifyLines(t, r.lines[:8]), Verified, "")
+}
+
+func TestCheckLimitsAppended(t *testing.T) {
+	r := newRecorder(t)
+	r.event("a", "s")
+	r.close("a", "s")
+	var env struct{ Anchor Anchor }
+	if err := json.Unmarshal([]byte(r.lines[1]), &env); err != nil {
+		t.Fatal(err)
+	}
+	// Built from the file alone, without the chain of the run that wrote it.
+	for name, prev := range map[string]string{"new run": Genesis, "after the newest anchor": env.Anchor.Hash} {
+		e := event.Event{TenantID: "t", AgentID: "a", SessionID: "forged", PrevHash: Genesis}
+		h, err := Hash(&e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := Anchor{TenantID: "t", AgentID: "a", SessionID: "forged", SessionEvents: 1, SessionFinalHash: h, ClosedAt: r.now, PrevHash: prev}
+		if a.Hash, err = hashJSON(a); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(name, func(t *testing.T) {
+			lines := append(slices.Clone(r.lines), forge(t, e, Genesis), jsonLine(t, map[string]any{"type": "session_anchor", "anchor": a}))
+			want(t, verifyLines(t, lines), Verified, "")
+		})
+	}
 }
 
 func TestCheckRestarts(t *testing.T) {
@@ -430,7 +493,7 @@ func TestCheckUnreadableLines(t *testing.T) {
 	}
 	rep := c.Report()
 	want(t, rep, Unreadable, "longer than 4096 bytes")
-	if rep.Issues[0].Line != 2 || rep.Anchors != 1 {
+	if rep.Issues[0].Line != 2 || rep.Anchors != 1 || rep.LongLines != 1 {
 		t.Fatalf("%+v", rep)
 	}
 	// Tampering wins over a line that could not be read.

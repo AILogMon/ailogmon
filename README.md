@@ -53,7 +53,7 @@ go run ./cmd/ailogmon import -profiles examples/profiles -out evidence.jsonl -ev
 go run ./cmd/ailogmon verify evidence.jsonl
 ```
 
-`verify` works offline and reports changed, added or removed records. [docs/evidence.md](docs/evidence.md) explains the results and what the check cannot show.
+`verify` works offline and reports records that contradict the hash chain. Some removed or added records cannot be found this way. [docs/evidence.md](docs/evidence.md) explains the results and what the check cannot show.
 
 ### Tests
 

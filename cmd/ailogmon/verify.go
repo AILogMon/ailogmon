@@ -44,8 +44,8 @@ Checks the evidence that serve or import wrote with -out FILE -events. It
 needs only the files. Give all files of a log together, in any order.
 
 exit code:
-  0  VERIFIED    every event is unchanged and anchored
-  1  TAMPERED    a record was changed, added or removed
+  0  VERIFIED    every event in the files matches its hash and has an anchor
+  1  TAMPERED    the records contradict each other: one was changed, removed or added
   2  UNREADABLE  a line or file could not be read, or wrong usage
   3  INCOMPLETE  nothing contradicts, but not everything can be checked
 
@@ -106,6 +106,9 @@ func verifyText(rep *evidence.Report) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%s\n\n", rep.Result)
 	fmt.Fprintf(&b, "%d events, %d anchors, %d findings (%d without their event)\n", rep.Events, rep.Anchors, rep.Findings, rep.UnmatchedFindings)
+	if rep.LongLines > 0 {
+		fmt.Fprintf(&b, "%d lines were too long to read, so a record next to one can look removed. Try a larger -max-line.\n", rep.LongLines)
+	}
 	for _, a := range rep.Agents {
 		fmt.Fprintf(&b, "tenant %q agent %q: %d starts, %d anchors, %d sessions (%d starts), %d of %d events anchored\n",
 			a.TenantID, a.AgentID, a.Starts, a.Anchors, a.Sessions, a.SessionStarts, a.AnchoredEvents, a.Events)

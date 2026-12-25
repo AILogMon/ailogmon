@@ -8,8 +8,8 @@
 //     prev_hash set to the previous event's hash in the same tenant, agent
 //     and session.
 //   - An agent chain: when a session closes, its final hash is anchored in a
-//     per-agent chain of Anchor records, so a whole session cannot be
-//     dropped or swapped without breaking the agent chain.
+//     per-agent chain of Anchor records, so a session cannot be dropped or
+//     swapped without breaking the agent chain, unless it is the newest.
 //
 // This in-memory version is the first step toward ADR-006; segment Merkle
 // roots, signing and write-once storage come later.

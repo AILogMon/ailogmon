@@ -57,7 +57,7 @@ commands:
   serve    receive agent traces over OTLP/gRPC and OTLP/HTTP and report findings
   import   analyse OTLP trace files (JSON or protobuf), or forward them to a server
   baseline list learned baselines, or approve pending behaviour
-  verify   check that evidence files written by serve or import are unchanged
+  verify   check the hash chains in evidence files written by serve or import
   health   check that a running server answers (for container health checks)
   version  print the version
 `)

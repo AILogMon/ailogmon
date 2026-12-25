@@ -54,7 +54,7 @@ func TestVerifyImportedFile(t *testing.T) {
 		if code != 0 || !strings.HasPrefix(out, "VERIFIED\n") || errs != "" {
 			t.Fatalf("%v: exit %d\n%s%s", flags, code, out, errs)
 		}
-		for _, want := range []string{"6 events, 2 anchors", ": 2 starts,", "(0 without their event)", "whole run was removed", "newest records", "recompute every hash", "Findings are not chained"} {
+		for _, want := range []string{"6 events, 2 anchors", ": 2 starts,", "(0 without their event)", "whole run was removed", "all records of one agent", "newest sessions", "can append", "recompute every hash", "Findings are not chained"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output does not say %q:\n%s", want, out)
 			}
@@ -83,6 +83,29 @@ func TestVerifyJSON(t *testing.T) {
 	}
 	if code != 0 || rep.Result != evidence.Verified || rep.Events != 6 || len(rep.Agents) != 1 || rep.Agents[0].Starts != 2 || len(rep.Limits) == 0 {
 		t.Fatalf("exit %d: %+v", code, rep)
+	}
+}
+
+// A skipped line breaks the links around it, so the output says how to read it.
+func TestVerifyLongLineHint(t *testing.T) {
+	path := importEvidence(t, "-events")
+	if _, out, _ := runVerify(path); strings.Contains(out, "-max-line") {
+		t.Fatalf("hint without a long line:\n%s", out)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spaces around a record do not change it, only the length of its line.
+	if err := os.WriteFile(path, append(bytes.Repeat([]byte(" "), 1<<20), b...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runVerify("-max-line", "1", path)
+	if code != 1 || !strings.Contains(out, "1 lines were too long to read") || !strings.Contains(out, "larger -max-line") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if code, out, _ := runVerify("-max-line", "2", path); code != 0 {
+		t.Fatalf("larger limit: exit %d\n%s", code, out)
 	}
 }
 
