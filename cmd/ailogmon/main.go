@@ -9,6 +9,7 @@
 //	ailogmon decisions  print who approved what, when and why
 //	ailogmon verify  check evidence files offline
 //	ailogmon pack    put the evidence of one agent and period in a zip file
+//	ailogmon api     answer read-only queries about findings and evidence
 //	ailogmon keygen  create a key that signs session anchors and decisions
 //
 // Run "ailogmon <command> -h" for flags.
@@ -38,6 +39,8 @@ func main() {
 		err = baselineCmd(os.Args[2:])
 	case "decisions":
 		err = decisionsCmd(os.Args[2:], os.Stdout)
+	case "api":
+		err = api(os.Args[2:], nil)
 	case "verify":
 		os.Exit(verifyCmd(os.Args[2:], os.Stdout, os.Stderr))
 	case "pack":
@@ -69,6 +72,7 @@ commands:
   decisions print who approved what, when and why, from a decision log
   verify   check evidence files and decision logs offline
   pack     put the evidence of one agent and period, with a report, in a zip file
+  api      answer read-only queries about findings and evidence over HTTP
   keygen   create a key pair to sign session anchors and decisions with
   health   check that a running server answers (for container health checks)
   version  print the version

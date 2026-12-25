@@ -84,6 +84,27 @@ ailogmon serve -tls-cert /etc/ailogmon/tls/cert.pem -tls-key /etc/ailogmon/tls/k
 
 Both listeners then use TLS 1.2 or later, and TLS 1.2 allows only ECDHE key exchange with AES-GCM or ChaCha20-Poly1305. Use `-tls-min-version 1.3` to require TLS 1.3. See [crypto.md](crypto.md) for every algorithm AILogMon uses and how to change them. The API key travels in a header, so use TLS whenever traffic leaves the host. For the health check with TLS: `ailogmon health -url https://127.0.0.1:4318/healthz -ca /etc/ailogmon/tls/ca.pem`.
 
+## Read-only API
+
+`ailogmon api` answers queries about the files that `serve` writes ([api.md](api.md)). Run it as a second process or container, so that queries cannot slow down detection. `serve` needs `-out FILE -events` for this.
+
+```sh
+docker run -d --name ailogmon-api --no-healthcheck \
+  -e AILOGMON_READ_KEY=$(cat ailogmon-read.key) \
+  -v ailogmon-data:/var/lib/ailogmon:ro -v $PWD/tls:/etc/ailogmon/tls:ro \
+  -p 127.0.0.1:4320:4320 \
+  ghcr.io/ailogmon/ailogmon:TAG api -listen 0.0.0.0:4320 -tenant default \
+    -evidence /var/lib/ailogmon/evidence.jsonl \
+    -decision-log /var/lib/ailogmon/baseline.json.decisions.jsonl \
+    -tls-cert /etc/ailogmon/tls/cert.pem -tls-key /etc/ailogmon/tls/key.pem
+```
+
+- Use an image that has the `api` command: 0.1.0 does not.
+- Make a key of its own with `openssl rand -hex 32`. Do not give this container the ingest key, the signing key or a writable volume.
+- The files must exist before it starts, and the user of the container (65532) must be able to read them. The volume above also holds the baseline and its key. If you can, keep the evidence in a volume of its own.
+- The health check of the image is for `serve`, so the example turns it off. To check the API use `ailogmon health -url https://127.0.0.1:4320/healthz -ca FILE`.
+- Memory: see [Limits](api.md#limits).
+
 ## AWS Bedrock AgentCore with CloudWatch
 
 To read AgentCore spans from CloudWatch instead of receiving them, add the CloudWatch flags (see [ingest.md](ingest.md)):

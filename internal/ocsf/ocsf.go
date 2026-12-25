@@ -7,6 +7,8 @@
 package ocsf
 
 import (
+	"time"
+
 	"github.com/AILogMon/ailogmon/internal/detect"
 )
 
@@ -113,4 +115,26 @@ func FromFinding(f detect.Finding) DetectionFinding {
 			"ailogmon.event_hash":       f.EventHash,
 		},
 	}
+}
+
+// ToFinding reverses FromFinding. The time is cut to milliseconds. Severity is
+// empty if the record's severity_id is not one that AILogMon writes.
+func ToFinding(d DetectionFinding) detect.Finding {
+	text := func(key string) string { s, _ := d.Unmapped["ailogmon."+key].(string); return s }
+	f := detect.Finding{
+		ID: d.FindingInfo.UID, Time: time.UnixMilli(d.Time).UTC(), Rule: d.FindingInfo.Analytic.UID,
+		Kind: text("kind"), Class: text("taxonomy_class"), Summary: d.Message,
+		TenantID: d.Metadata.TenantUID, Platform: text("platform"), ProfileID: text("profile_id"),
+		SessionID: text("session_id"), EventID: text("event_id"), EventHash: text("event_hash"),
+	}
+	f.VersionResolved, _ = d.Unmapped["ailogmon.version_resolved"].(bool)
+	for sev, id := range severityID {
+		if id == d.SeverityID {
+			f.Severity = sev
+		}
+	}
+	if len(d.Resources) > 0 {
+		f.AgentID, f.AgentVersion = d.Resources[0].UID, d.Resources[0].Name
+	}
+	return f
 }

@@ -68,6 +68,10 @@ ailogmon verify -pack pack.zip
 
 The zip file has a report to read and the original records, so that somebody else can check them again. It also shows the IDs of the other agents in the log. See [docs/evidence-pack.md](docs/evidence-pack.md).
 
+### Query it
+
+`ailogmon api` lets your own tools and agents ask for findings, events, approvals and the evidence check over HTTP. It is read-only, has its own key, and runs apart from `serve`. See [docs/api.md](docs/api.md).
+
 ### Tests
 
 ```sh
@@ -78,7 +82,7 @@ To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC
 
 | Package | Role |
 | --- | --- |
-| `cmd/ailogmon` | The `serve`, `import`, `verify`, `pack`, `keygen`, `baseline`, `decisions` and `health` commands |
+| `cmd/ailogmon` | The `serve`, `import`, `verify`, `pack`, `keygen`, `baseline`, `decisions`, `api` and `health` commands |
 | `internal/receiver` | OTLP/gRPC and OTLP/HTTP (protobuf and JSON) trace receiver; the API key sets the tenant |
 | `internal/otlpfile` | Reads OTLP JSON and protobuf trace files, and AgentCore span records exported from CloudWatch Logs |
 | `internal/connector/cwlogs` | Pulls AgentCore spans from CloudWatch Logs |
@@ -90,6 +94,7 @@ To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC
 | `internal/baseline` | Learned per-agent baseline: new tools, actions, destinations, sequences and rate spikes ([docs/baseline.md](docs/baseline.md)) |
 | `internal/pipeline` | Wires the steps together in one process |
 | `internal/ocsf` | Findings as OCSF Detection Finding records |
+| `internal/readapi` | The read-only query API over evidence files and the decision log ([docs/api.md](docs/api.md)) |
 | `internal/redact` | Removes secrets and personal data from stored text |
 | `internal/cryptosuite` | Every crypto choice in one place: approved digests, `-digest`, verification by label, TLS policy, Ed25519 signing ([docs/crypto.md](docs/crypto.md)) |
 | `internal/output` | Writes events, findings and anchors as JSON lines |
