@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/AILogMon/ailogmon/internal/baseline"
 	"github.com/AILogMon/ailogmon/internal/detect"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/evidence"
@@ -70,6 +72,53 @@ type Scenario struct {
 	Title     string `json:"title"`
 	Repeat    int    `json:"repeat"`
 	Events    []Step `json:"events"`
+	// History is normal activity replayed before the scenario so that the
+	// learned baseline (D2) has something to compare against. Findings
+	// raised while replaying history are not counted.
+	History []History `json:"history"`
+}
+
+// History repeats a session template: PerDay sessions a day, either on each
+// of the Days days before day 1 or on the listed OnDays (day 0 is the day
+// before day 1). Repeat repeats the template's events within a session.
+type History struct {
+	Days   int    `json:"days"`
+	OnDays []int  `json:"on_days"`
+	PerDay int    `json:"per_day"`
+	Repeat int    `json:"repeat"`
+	Events []Step `json:"events"`
+}
+
+// historyScenario expands the history blocks into one scenario of steps.
+func (sc Scenario) historyScenario() (Scenario, error) {
+	h := Scenario{ID: sc.ID + "/history"}
+	for bi, b := range sc.History {
+		days := b.OnDays
+		if len(days) == 0 {
+			for d := 1 - b.Days; d <= 0; d++ {
+				days = append(days, d)
+			}
+		}
+		per := max(b.PerDay, 1)
+		rep := max(b.Repeat, 1)
+		for _, d := range days {
+			for k := 0; k < per; k++ {
+				for r := 0; r < rep; r++ {
+					for _, st := range b.Events {
+						clock, err := time.Parse("15:04:05", st.T)
+						if err != nil {
+							return h, fmt.Errorf("%s history: bad time %q", sc.ID, st.T)
+						}
+						st.T = clock.Add(time.Duration(k)*7*time.Minute + time.Duration(r)*time.Second).Format("15:04:05")
+						st.Day = d
+						st.Sess = fmt.Sprintf("%s-h%d-%d-%d", st.Sess, bi, d, k)
+						h.Events = append(h.Events, st)
+					}
+				}
+			}
+		}
+	}
+	return h, nil
 }
 
 type Catalogue struct {
@@ -98,6 +147,9 @@ func Detector(rule string) string {
 		return "D2"
 	case "denied_but_occurred":
 		return "D7"
+	}
+	if strings.HasPrefix(rule, "baseline_") {
+		return "D2"
 	}
 	return "?"
 }
@@ -155,33 +207,54 @@ func Run(c *Catalogue, policy *detect.TenantPolicy) ([]Result, error) {
 		if policy != nil {
 			det.Policies = map[string]detect.TenantPolicy{tenant: *policy}
 		}
-		p := &pipeline.Pipeline{Chain: evidence.NewChain(), Detector: det, Sink: col}
+		bl := baseline.New(store)
+		p := &pipeline.Pipeline{Chain: evidence.NewChain(), Detector: det, Baseline: bl, Sink: col}
 		r := &receiver.Receiver{Keys: map[string]string{"demo-key": tenant}, Traces: p.Traces}
 		srv := httptest.NewServer(r.Handler())
 
-		req, err := sc.request()
-		if err != nil {
-			srv.Close()
-			return nil, err
+		if len(sc.History) > 0 {
+			h, err := sc.historyScenario()
+			if err == nil {
+				err = send(srv.URL, h)
+			}
+			if err != nil {
+				srv.Close()
+				return nil, err
+			}
+			bl.CloseIdle(0, base.AddDate(1, 0, 0))
+			col.findings = nil
 		}
-		body, _ := proto.Marshal(req)
-		hr, _ := http.NewRequest("POST", srv.URL+"/v1/traces", bytes.NewReader(body))
-		hr.Header.Set("Content-Type", "application/x-protobuf")
-		hr.Header.Set("Authorization", "Bearer demo-key")
-		resp, err := http.DefaultClient.Do(hr)
+		err := send(srv.URL, sc)
 		srv.Close()
 		if err != nil {
 			return nil, err
-		}
-		resp.Body.Close()
-		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("%s: receiver returned %d", sc.ID, resp.StatusCode)
 		}
 		res := Result{Scenario: sc, Findings: col.findings}
 		res.Verdict = verdict(res)
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+// send replays a scenario's events to the receiver at url.
+func send(url string, sc Scenario) error {
+	req, err := sc.request()
+	if err != nil {
+		return err
+	}
+	body, _ := proto.Marshal(req)
+	hr, _ := http.NewRequest("POST", url+"/v1/traces", bytes.NewReader(body))
+	hr.Header.Set("Content-Type", "application/x-protobuf")
+	hr.Header.Set("Authorization", "Bearer demo-key")
+	resp, err := http.DefaultClient.Do(hr)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("%s: receiver returned %d", sc.ID, resp.StatusCode)
+	}
+	return nil
 }
 
 func verdict(r Result) string {
@@ -255,7 +328,7 @@ func (sc Scenario) request() (*coltracepb.ExportTraceServiceRequest, error) {
 				return nil, fmt.Errorf("%s: bad time %q", sc.ID, st.T)
 			}
 			day := st.Day
-			if day < 1 {
+			if day == 0 && !strings.HasSuffix(sc.ID, "/history") {
 				day = 1
 			}
 			at := base.AddDate(0, 0, day-1).Add(time.Duration(clock.Hour())*time.Hour +

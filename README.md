@@ -51,6 +51,7 @@ To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC
 | `internal/profile` | Declared profiles (one per agent version, immutable) |
 | `internal/evidence` | Per-session hash chain; each closed session is anchored in a per-agent chain |
 | `internal/detect` | Observed-vs-declared rules and first-seen tools |
+| `internal/baseline` | Learned per-agent baseline: new tools, actions, destinations, sequences and rate spikes ([docs/baseline.md](docs/baseline.md)) |
 | `internal/pipeline` | Wires the steps together in one process |
 | `internal/ocsf` | Findings as OCSF Detection Finding records |
 | `internal/redact` | Removes secrets and personal data from stored text |

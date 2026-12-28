@@ -10,6 +10,7 @@ import (
 
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
+	"github.com/AILogMon/ailogmon/internal/baseline"
 	"github.com/AILogMon/ailogmon/internal/detect"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/evidence"
@@ -24,6 +25,8 @@ type Sink interface {
 type Pipeline struct {
 	Chain    *evidence.Chain
 	Detector *detect.Detector
+	// Baseline, if set, learns each agent's behaviour and reports departures.
+	Baseline *baseline.Learner
 	Sink     Sink
 	Now      func() time.Time
 }
@@ -40,7 +43,11 @@ func (p *Pipeline) Traces(tenantID string, rss []*tracepb.ResourceSpans) error {
 			return err
 		}
 		p.Sink.Event(e)
-		for _, f := range p.Detector.Evaluate(&e) {
+		fs := p.Detector.Evaluate(&e)
+		if p.Baseline != nil {
+			fs = append(fs, p.Baseline.Observe(&e, fs)...)
+		}
+		for _, f := range fs {
 			p.Sink.Finding(f)
 		}
 	}

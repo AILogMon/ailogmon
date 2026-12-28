@@ -4,6 +4,7 @@
 package mapping
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +74,14 @@ func TestObjectiveStoredRedacted(t *testing.T) {
 	}
 	if len(e.ObjectiveHash) != len("sha256:")+64 {
 		t.Fatalf("objective hash = %q", e.ObjectiveHash)
+	}
+}
+
+func TestArgumentFacts(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	sp := td.ToolSpan(1, "sharepoint.share", td.S("ailogmon.args.scope", "anyone"), td.S("ailogmon.args.note", long), td.S("ailogmon.args.", "ignored"))
+	e := Spans("t1", td.Batch(sp), time.Now())[0]
+	if len(e.Args) != 2 || e.Args["scope"] != "anyone" || len(e.Args["note"]) != maxArgLen {
+		t.Fatalf("args = %v", e.Args)
 	}
 }

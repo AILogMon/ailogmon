@@ -23,15 +23,17 @@ import (
 
 // Attribute keys from OTel conventions and the draft AILogMon schema spec.
 const (
-	AttrOperation     = "gen_ai.operation.name"
-	AttrAgentID       = "gen_ai.agent.id"
-	AttrAgentName     = "gen_ai.agent.name"
-	AttrAgentVersion  = "gen_ai.agent.version"
-	AttrConversation  = "gen_ai.conversation.id"
-	AttrToolName      = "gen_ai.tool.name"
-	AttrToolCallID    = "gen_ai.tool.call.id"
-	AttrErrorType     = "error.type"
-	AttrSessionID     = "session.id" // set by ADOT from baggage on AgentCore
+	AttrOperation    = "gen_ai.operation.name"
+	AttrAgentID      = "gen_ai.agent.id"
+	AttrAgentName    = "gen_ai.agent.name"
+	AttrAgentVersion = "gen_ai.agent.version"
+	AttrConversation = "gen_ai.conversation.id"
+	AttrToolName     = "gen_ai.tool.name"
+	AttrToolCallID   = "gen_ai.tool.call.id"
+	AttrErrorType    = "error.type"
+	AttrSessionID    = "session.id" // set by ADOT from baggage on AgentCore
+	// AttrArgsPrefix marks categorical argument facts (ailogmon.args.<name>).
+	AttrArgsPrefix    = "ailogmon.args."
 	AttrPrincipalID   = "ailogmon.principal.id"
 	AttrPrincipalType = "ailogmon.principal.type"
 	AttrDelegation    = "ailogmon.delegation.chain"
@@ -167,6 +169,16 @@ func Span(tenantID string, _ *resourcepb.Resource, res map[string]*commonpb.AnyV
 		TenantID:          tenantID,
 		ReceivedAt:        now.UTC(),
 	}
+	for k, v := range a.span {
+		if name, ok := strings.CutPrefix(k, AttrArgsPrefix); ok && name != "" {
+			if sv := v.GetStringValue(); sv != "" {
+				if e.Args == nil {
+					e.Args = map[string]string{}
+				}
+				e.Args[name] = truncate(sv, maxArgLen)
+			}
+		}
+	}
 	if obj := a.str(AttrObjectiveText); obj != "" {
 		// The objective is kept for drift scoring, but only redacted; the
 		// hash is taken over the original so that it can still be matched.
@@ -249,4 +261,14 @@ func validate(e *event.Event) {
 	if e.Operation == event.OpExecuteTool && e.ToolName == "" {
 		e.SchemaIssues = append(e.SchemaIssues, "tool call without tool_name")
 	}
+}
+
+// maxArgLen bounds stored argument facts: they are categories, not content.
+const maxArgLen = 64
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }

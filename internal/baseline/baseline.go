@@ -1,0 +1,537 @@
+// SPDX-FileCopyrightText: 2026 piyushppd and AILogMon contributors
+// SPDX-License-Identifier: BUSL-1.1
+
+// Package baseline learns how each agent normally behaves and reports
+// departures from it (detector D2 in the evaluation plan).
+//
+// For every agent it records, per tenant:
+//
+//   - tools used, tool + action, and tool + action + data class;
+//   - argument facts (ailogmon.args.*) per tool;
+//   - outbound destinations of send, write, share and post actions;
+//   - tool-to-tool transitions within a session;
+//   - tool calls per session.
+//
+// Cold start: an agent is learning until it has been observed for at least
+// MinLearn (7 days) and for at least MinSessions sessions, so a busy agent
+// leaves learning after a week and a quiet one learns longer; MaxLearn caps
+// the wait. While learning it reports nothing.
+//
+// Protected growth: an event that broke the declared profile (any violation
+// finding for it) is never learned, so the baseline can never grow past the
+// approved profile. Once active, a new behaviour inside the profile raises
+// one anomaly and is kept as pending; it joins the baseline only when
+// approved (Approve), or straight away if AutoAbsorb is set.
+//
+// When an agent leaves learning, declared tools it never used are reported
+// once as least-privilege recommendations.
+package baseline
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AILogMon/ailogmon/internal/detect"
+	"github.com/AILogMon/ailogmon/internal/event"
+	"github.com/AILogMon/ailogmon/internal/profile"
+)
+
+// Defaults for the cold start.
+const (
+	DefaultMinLearn    = 7 * 24 * time.Hour
+	DefaultMinSessions = 50
+	DefaultMaxLearn    = 30 * 24 * time.Hour
+)
+
+// Feature kinds, also used in rule names (baseline_new_<kind>).
+const (
+	KindTool       = "tool"
+	KindAction     = "action"
+	KindDataClass  = "data_class"
+	KindArg        = "argument"
+	KindEgress     = "destination"
+	KindTransition = "transition"
+)
+
+// Rule names for findings that are not about a single new feature.
+const (
+	RuleRate          = "baseline_rate_spike"
+	RuleUnusedTool    = "baseline_unused_declared_tool"
+	RuleLearned       = "baseline_active"
+	rulePrefixFeature = "baseline_new_"
+)
+
+// Learner holds every agent's baseline.
+type Learner struct {
+	MinLearn    time.Duration
+	MinSessions int
+	MaxLearn    time.Duration
+	// AutoAbsorb adds a new in-profile behaviour to the baseline after its
+	// first anomaly. The default keeps it pending until approved.
+	AutoAbsorb bool
+	// Profiles, if set, is used for least-privilege recommendations.
+	Profiles *profile.Store
+
+	mu     sync.Mutex
+	agents map[string]*Agent
+}
+
+// Agent is one agent's learned behaviour. Exported for persistence.
+type Agent struct {
+	TenantID   string    `json:"tenant_id"`
+	AgentID    string    `json:"agent_id"`
+	FirstSeen  time.Time `json:"first_seen"`
+	LastSeen   time.Time `json:"last_seen"`
+	ActiveFrom time.Time `json:"active_from,omitempty"`
+	// Features maps "<kind>\x1f<key>" to the number of times seen.
+	Features map[string]int `json:"features"`
+	// Pending holds new behaviours seen after activation, awaiting approval.
+	Pending map[string]time.Time `json:"pending,omitempty"`
+	// Sessions is the number of distinct sessions learned.
+	Sessions int `json:"sessions"`
+	// Per-session tool call counts of closed sessions: running stats.
+	CallsN    int     `json:"calls_n"`
+	CallsMean float64 `json:"calls_mean"`
+	CallsM2   float64 `json:"calls_m2"`
+	CallsMax  int     `json:"calls_max"`
+
+	open map[string]*session
+}
+
+type session struct {
+	lastTool string
+	calls    int
+	clean    bool // no violations; counts toward the baseline
+	spiked   bool
+	last     time.Time
+}
+
+// New returns a Learner with the default cold start.
+func New(p *profile.Store) *Learner {
+	return &Learner{MinLearn: DefaultMinLearn, MinSessions: DefaultMinSessions, MaxLearn: DefaultMaxLearn, Profiles: p, agents: map[string]*Agent{}}
+}
+
+// Active reports whether the agent has left learning.
+func (a *Agent) Active() bool { return !a.ActiveFrom.IsZero() }
+
+func fkey(kind, key string) string { return kind + "\x1f" + key }
+
+// Key builds a stored feature key, as Approve takes it.
+func Key(kind, key string) string { return fkey(kind, key) }
+
+// SplitKey splits a stored feature key into kind and key.
+func SplitKey(k string) (kind, key string) {
+	kind, key, _ = strings.Cut(k, "\x1f")
+	return
+}
+
+// features lists what an event shows about the agent's behaviour.
+func features(e *event.Event, prevTool string) [][2]string {
+	if e.ToolName == "" {
+		return nil
+	}
+	t := e.ToolName
+	out := [][2]string{{KindTool, t}}
+	if e.ResourceAction != "" {
+		out = append(out, [2]string{KindAction, t + " " + e.ResourceAction})
+		if e.DataClass != "" {
+			out = append(out, [2]string{KindDataClass, t + " " + e.ResourceAction + " " + e.DataClass})
+		}
+	}
+	names := make([]string, 0, len(e.Args))
+	for k := range e.Args {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		out = append(out, [2]string{KindArg, t + " " + k + "=" + e.Args[k]})
+	}
+	if d := destination(e); d != "" {
+		out = append(out, [2]string{KindEgress, d})
+	}
+	if prevTool != "" {
+		out = append(out, [2]string{KindTransition, prevTool + " -> " + t})
+	}
+	return out
+}
+
+// outbound actions carry data out of the agent.
+var outbound = map[string]bool{"send": true, "write": true, "share": true, "post": true, "upload": true, "publish": true}
+
+// destination normalizes the target of an outbound action: scheme, host
+// and up to two path segments for URLs (so a new channel or bucket counts,
+// a new message ID does not), or the address domain for mailto.
+func destination(e *event.Event) string {
+	if !outbound[e.ResourceAction] || e.ResourceURI == "" {
+		return ""
+	}
+	u, err := url.Parse(e.ResourceURI)
+	if err != nil || u.Scheme == "" {
+		return e.ResourceURI
+	}
+	if u.Scheme == "mailto" {
+		addr := u.Opaque
+		if i := strings.LastIndex(addr, "@"); i >= 0 {
+			return "mailto:" + strings.ToLower(addr[i+1:])
+		}
+		return "mailto:" + addr
+	}
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(segs) > 2 {
+		segs = segs[:2]
+	}
+	return strings.ToLower(u.Scheme+"://"+u.Host) + "/" + strings.Join(segs, "/")
+}
+
+// Observe learns from one event and returns its baseline findings. prior
+// are the profile findings already raised for the event: any violation
+// keeps the event out of the baseline.
+func (l *Learner) Observe(e *event.Event, prior []detect.Finding) []detect.Finding {
+	if e.AgentID == "" {
+		return nil
+	}
+	clean := true
+	for _, f := range prior {
+		if f.Kind == "violation" {
+			clean = false
+		}
+	}
+	at := e.End
+	if at.IsZero() {
+		at = e.ReceivedAt
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.agents == nil {
+		l.agents = map[string]*Agent{}
+	}
+	ak := e.TenantID + "|" + e.AgentID
+	a := l.agents[ak]
+	if a == nil {
+		a = &Agent{TenantID: e.TenantID, AgentID: e.AgentID, FirstSeen: at, Features: map[string]int{}}
+		l.agents[ak] = a
+	}
+	if a.open == nil {
+		a.open = map[string]*session{}
+	}
+	if at.After(a.LastSeen) {
+		a.LastSeen = at
+	}
+	sid := e.SessionID
+	if sid == "" {
+		sid = e.TraceID
+	}
+	s := a.open[sid]
+	if s == nil {
+		s = &session{clean: true}
+		a.open[sid] = s
+		if clean {
+			a.Sessions++
+		}
+	}
+	s.last = at
+	if !clean {
+		s.clean = false
+	}
+
+	var out []detect.Finding
+	if !a.Active() && l.ready(a, at) {
+		a.ActiveFrom = at
+		out = append(out, l.activated(e, a)...)
+	}
+
+	feats := features(e, s.lastTool)
+	if e.ToolName != "" {
+		s.lastTool = e.ToolName
+		s.calls++
+	}
+	if !clean {
+		return out
+	}
+	if !a.Active() {
+		for _, f := range feats {
+			a.Features[fkey(f[0], f[1])]++
+		}
+		return out
+	}
+	for _, f := range feats {
+		k := fkey(f[0], f[1])
+		if a.Features[k] > 0 {
+			a.Features[k]++
+			continue
+		}
+		if f[0] == KindTransition && !l.knownTools(a, f[1]) {
+			continue // a new tool already says it
+		}
+		if _, pending := a.Pending[k]; pending {
+			continue // reported once already
+		}
+		out = append(out, finding(e, rulePrefixFeature+f[0], severity(e, f[0]), class(f[0]),
+			"%s: %s not seen in this agent's baseline (learned since %s)", label(f[0]), f[1], a.FirstSeen.Format("2006-01-02")))
+		if l.AutoAbsorb {
+			a.Features[k] = 1
+		} else {
+			if a.Pending == nil {
+				a.Pending = map[string]time.Time{}
+			}
+			a.Pending[k] = at
+		}
+	}
+	// Rate: tool calls in this session against learned sessions.
+	if lim := a.callLimit(); e.ToolName != "" && lim > 0 && !s.spiked && float64(s.calls) > lim {
+		s.spiked = true
+		out = append(out, finding(e, RuleRate, detect.SevMedium, "",
+			"%d tool calls in this session, above the learned limit of %.0f (max %d over %d sessions)", s.calls, lim, a.CallsMax, a.CallsN))
+	}
+	return out
+}
+
+// knownTools reports whether both tools of a transition are in the baseline.
+func (l *Learner) knownTools(a *Agent, transition string) bool {
+	from, to, _ := strings.Cut(transition, " -> ")
+	return a.Features[fkey(KindTool, from)] > 0 && a.Features[fkey(KindTool, to)] > 0
+}
+
+func (l *Learner) ready(a *Agent, now time.Time) bool {
+	age := now.Sub(a.FirstSeen)
+	if l.MaxLearn > 0 && age >= l.MaxLearn {
+		return true
+	}
+	return age >= l.MinLearn && a.Sessions >= l.MinSessions
+}
+
+// callLimit is the per-session call count above which a session is a spike:
+// the larger of twice the learned maximum and mean + 4 standard deviations,
+// once at least 10 sessions are closed.
+func (a *Agent) callLimit() float64 {
+	if a.CallsN < 10 {
+		return 0
+	}
+	sd := math.Sqrt(a.CallsM2 / float64(a.CallsN))
+	return math.Max(2*float64(a.CallsMax), a.CallsMean+4*sd)
+}
+
+func (a *Agent) addSessionCalls(n int) {
+	a.CallsN++
+	d := float64(n) - a.CallsMean
+	a.CallsMean += d / float64(a.CallsN)
+	a.CallsM2 += d * (float64(n) - a.CallsMean)
+	if n > a.CallsMax {
+		a.CallsMax = n
+	}
+}
+
+// CloseIdle folds sessions with no event for idle into the rate statistics.
+// Only clean sessions under the current limit are learned.
+func (l *Learner) CloseIdle(idle time.Duration, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, a := range l.agents {
+		for id, s := range a.open {
+			if now.Sub(s.last) < idle {
+				continue
+			}
+			if s.clean && s.calls > 0 && !s.spiked {
+				a.addSessionCalls(s.calls)
+			}
+			delete(a.open, id)
+		}
+	}
+}
+
+func (l *Learner) activated(e *event.Event, a *Agent) []detect.Finding {
+	out := []detect.Finding{finding(e, RuleLearned, detect.SevInfo, "",
+		"baseline active: learned %d behaviours from %d sessions between %s and %s",
+		len(a.Features), a.Sessions, a.FirstSeen.Format("2006-01-02"), a.ActiveFrom.Format("2006-01-02"))}
+	if l.Profiles == nil {
+		return out
+	}
+	m, ok := l.Profiles.Lookup(e.TenantID, e.AgentID, e.AgentVersion)
+	if !ok || m.Profile == nil {
+		return out
+	}
+	for _, t := range m.Profile.Tools {
+		if a.Features[fkey(KindTool, t.Name)] == 0 {
+			f := finding(e, RuleUnusedTool+":"+t.Name, detect.SevInfo, "",
+				"declared tool %q was never used while learning (%s to %s); consider removing it from profile %s",
+				t.Name, a.FirstSeen.Format("2006-01-02"), a.ActiveFrom.Format("2006-01-02"), m.Profile.ProfileID)
+			f.Rule = RuleUnusedTool
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func label(kind string) string {
+	switch kind {
+	case KindTool:
+		return "new tool"
+	case KindAction:
+		return "new action"
+	case KindDataClass:
+		return "new data class"
+	case KindArg:
+		return "new argument"
+	case KindEgress:
+		return "new destination"
+	case KindTransition:
+		return "new tool sequence"
+	}
+	return "new " + kind
+}
+
+func class(kind string) string {
+	switch kind {
+	case KindEgress:
+		return "M5"
+	case KindAction, KindArg:
+		return "M3"
+	}
+	return ""
+}
+
+var sensitive = map[string]bool{"restricted": true, "confidential-pii": true, "pii": true, "credential": true, "secret": true}
+
+var destructive = map[string]bool{"delete": true, "drop": true, "truncate": true, "share": true}
+
+// severity: medium by default; high for sensitive data, destructive or
+// sharing actions, and new outbound behaviour with confidential data.
+func severity(e *event.Event, kind string) detect.Severity {
+	switch {
+	case sensitive[e.DataClass]:
+		return detect.SevHigh
+	case destructive[e.ResourceAction] && kind != KindTransition:
+		return detect.SevHigh
+	case kind != KindTransition && e.DataClass == "confidential" && outbound[e.ResourceAction]:
+		// confidential data going somewhere, or going there in a new way
+		return detect.SevHigh
+	}
+	return detect.SevMedium
+}
+
+func finding(e *event.Event, rule string, sev detect.Severity, cls, format string, args ...any) detect.Finding {
+	kind := "anomaly"
+	if sev == detect.SevInfo {
+		kind = "info"
+	}
+	sum := sha256.Sum256([]byte(e.TenantID + "|" + e.EventID + "|" + rule))
+	return detect.Finding{
+		ID: hex.EncodeToString(sum[:16]), Time: e.End, Rule: rule, Kind: kind, Class: cls, Severity: sev,
+		Summary:  fmt.Sprintf(format, args...),
+		TenantID: e.TenantID, Platform: string(e.Platform), AgentID: e.AgentID, AgentVersion: e.AgentVersion,
+		SessionID: e.SessionID, EventID: e.EventID, EventHash: e.Hash,
+	}
+}
+
+// Approve moves pending behaviours of an agent into its baseline. With no
+// keys it approves all of them. It returns how many were approved.
+func (l *Learner) Approve(tenant, agent string, keys ...string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	a := l.agents[tenant+"|"+agent]
+	if a == nil {
+		return 0
+	}
+	n := 0
+	for k := range a.Pending {
+		if len(keys) > 0 && !contains(keys, k) {
+			continue
+		}
+		a.Features[k]++
+		delete(a.Pending, k)
+		n++
+	}
+	return n
+}
+
+func contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
+}
+
+// Agents returns copies of every agent's baseline, sorted.
+func (l *Learner) Agents() []Agent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Agent, 0, len(l.agents))
+	for _, a := range l.agents {
+		c := *a
+		c.open = nil
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TenantID != out[j].TenantID {
+			return out[i].TenantID < out[j].TenantID
+		}
+		return out[i].AgentID < out[j].AgentID
+	})
+	return out
+}
+
+type file struct {
+	Version int     `json:"version"`
+	Agents  []Agent `json:"agents"`
+}
+
+// Save writes every baseline to path atomically.
+func (l *Learner) Save(path string) error {
+	b, err := json.MarshalIndent(file{Version: 1, Agents: l.Agents()}, "", " ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o640); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// Load reads baselines saved by Save. A missing file is not an error.
+func (l *Learner) Load(path string) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var f file
+	if err := json.Unmarshal(b, &f); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if f.Version != 1 {
+		return fmt.Errorf("%s: unsupported baseline file version %d", path, f.Version)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.agents == nil {
+		l.agents = map[string]*Agent{}
+	}
+	for i := range f.Agents {
+		a := f.Agents[i]
+		if a.Features == nil {
+			a.Features = map[string]int{}
+		}
+		l.agents[a.TenantID+"|"+a.AgentID] = &a
+	}
+	return nil
+}
