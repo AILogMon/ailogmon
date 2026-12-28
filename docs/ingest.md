@@ -28,21 +28,31 @@ Frameworks that emit OpenInference attributes instead of GenAI ones (for example
 
 ## Pull AgentCore spans from CloudWatch Logs
 
-With CloudWatch Transaction Search on, AgentCore Runtime writes every span as a log event in the `aws/spans` log group. AILogMon can read them there, so nothing changes in the agent:
+With CloudWatch Transaction Search on, AgentCore Runtime writes every span as a log event in CloudWatch Logs. AILogMon can read them there, so nothing changes in the agent. Where the spans go depends on the agent ([AWS docs](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/observability-configure.html#observability-configure-unified-traces)):
+
+- **Agents created since their Region gained the unified span destination (July 2026)** write spans to the `spans` stream of their own log group, `/aws/bedrock-agentcore/runtimes/<agent_id>-<endpoint_name>`, next to their structured logs. This is the default for new agents. It needs ADOT 0.18.0 or later in the agent.
+- **Older agents**, agents with `UNIFIED_TRACES_DESTINATION_ENABLED=false`, and AgentCore gateways, memory and built-in tools write to the shared `aws/spans` log group.
+
+Name every log group to read. Repeat the flag, or separate groups with commas:
 
 ```sh
 AWS_REGION=ap-southeast-1 ailogmon serve -profiles ./profiles -tenant acme \
-  -cloudwatch-log-group aws/spans -cloudwatch-checkpoint /var/lib/ailogmon/cw.json
+  -cloudwatch-log-group /aws/bedrock-agentcore/runtimes/claims_triage-AbCdEf1234-DEFAULT \
+  -cloudwatch-log-group aws/spans \
+  -cloudwatch-checkpoint /var/lib/ailogmon/cw.json
 ```
 
-- Credentials come from the usual AWS SDK chain (environment, profile, SSO, instance or task role).
-- The role only needs `logs:FilterLogEvents` on the log group, for example `arn:aws:logs:ap-southeast-1:111122223333:log-group:aws/spans:*`.
-- Only agent spans are kept: AgentCore resources (`cloud.platform=aws_bedrock_agentcore`) and spans with `gen_ai.*` or `ailogmon.*` attributes. `aws/spans` also holds spans from every other X-Ray traced service; `-cloudwatch-all` keeps them too.
-- It polls every 30 s (`-cloudwatch-interval`). Each poll re-reads the last 2 minutes (`-cloudwatch-lag`) and skips events it has seen, to catch events CloudWatch makes readable late. An event that arrives later than that is missed; raise the lag if you see gaps.
-- The read position is saved in the checkpoint file, so a restart resumes without replaying. With no checkpoint the first poll starts 15 minutes back (`-cloudwatch-lookback`).
+- Credentials come from the usual AWS SDK chain (environment, profile, SSO, instance or task role). The Region must be set (`-cloudwatch-region` or `AWS_REGION`).
+- The role only needs `logs:FilterLogEvents` on each log group, for example `arn:aws:logs:ap-southeast-1:111122223333:log-group:/aws/bedrock-agentcore/runtimes/*:*` and `arn:aws:logs:ap-southeast-1:111122223333:log-group:aws/spans:*`.
+- An agent's own log group also holds its structured logs and standard output. Only records with a span start time are read as spans; the rest are counted as "not spans" and skipped.
+- Only agent spans are kept: AgentCore resources (`cloud.platform=aws_bedrock_agentcore`, or an `aws.log.group.names` under `/aws/bedrock-agentcore/`), `gen_ai.*` or `ailogmon.*` attributes on the span or its resource, and GenAI operation span names such as `execute_tool …` and `invoke_agent …`. `aws/spans` also holds spans from every other X-Ray traced service; `-cloudwatch-all` keeps them too.
+- It polls every 30 s (`-cloudwatch-interval`). Each poll re-reads the last 10 minutes (`-cloudwatch-lag`) and skips events it has seen, to catch events CloudWatch makes readable late. We have not yet confirmed on a real agent whether a span's log event carries its start or end time; until then keep the lag above your longest agent span. An event that arrives later than the lag is missed.
+- Spans are handed to the pipeline in batches of 500, and each batch is recorded in the checkpoint as soon as it is processed, so a large backlog is not held in memory and is not replayed after a failure.
+- The read position is saved in the checkpoint file, with the log group and Region, so a restart resumes without replaying and a checkpoint is never reused for another group or Region. With several log groups, each gets its own file next to the one named (for example `cw-aws_spans.json`). With no checkpoint the first poll starts 15 minutes back (`-cloudwatch-lookback`).
+- `serve` stops with an error if a log group does not exist, access is denied or a checkpoint cannot be read, instead of retrying for ever. Throttling and network errors are retried.
 - `-http "" -grpc ""` runs the CloudWatch pull alone, with no listening ports and no API key.
 
-Files exported from `aws/spans` work with `ailogmon import` too: one span record per line, or the JSON that `aws logs filter-log-events` prints.
+Files exported from CloudWatch work with `ailogmon import` too: one span record per line, or the JSON that `aws logs filter-log-events` prints. Log records in the same export are skipped. Large files are sent in batches of 1,000 spans.
 
 ## Import or forward files
 
