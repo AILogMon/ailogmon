@@ -39,13 +39,14 @@ python examples/send_agent_trace.py
 go test ./...
 ```
 
-To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC) or `http://127.0.0.1:4318` (HTTP) with the header `Authorization: Bearer devkey`. To analyse saved trace files instead, run `go run ./cmd/ailogmon import -profiles examples/profiles FILE...`. Findings (OCSF Detection Finding by default, `-format native` for AILogMon's own form) and session anchors print to stdout as JSON lines. See [docs/ingest.md](docs/ingest.md) for every source, including an OpenTelemetry Collector config. Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
+To connect a real agent, point its OTLP trace exporter at `127.0.0.1:4317` (gRPC) or `http://127.0.0.1:4318` (HTTP) with the header `Authorization: Bearer devkey`. To analyse saved trace files instead, run `go run ./cmd/ailogmon import -profiles examples/profiles FILE...`. Findings (OCSF Detection Finding by default, `-format native` for AILogMon's own form) and session anchors print to stdout as JSON lines. See [docs/ingest.md](docs/ingest.md) for every source, including an OpenTelemetry Collector config and pulling AgentCore spans from CloudWatch Logs (`-cloudwatch-log-group aws/spans`). Use `-grace 336h` to give a tenant a 14-day grace period in which undeclared tools are reported as anomalies instead of violations; the default is deny.
 
 | Package | Role |
 | --- | --- |
 | `cmd/ailogmon` | The `serve` and `import` commands |
 | `internal/receiver` | OTLP/gRPC and OTLP/HTTP (protobuf and JSON) trace receiver; the API key sets the tenant |
-| `internal/otlpfile` | Reads OTLP JSON and protobuf trace files |
+| `internal/otlpfile` | Reads OTLP JSON and protobuf trace files, and CloudWatch `aws/spans` records |
+| `internal/connector/cwlogs` | Pulls AgentCore spans from CloudWatch Logs |
 | `internal/mapping` | OTLP spans to normalized events; AgentCore resource-attribute enrichment |
 | `internal/profile` | Declared profiles (one per agent version, immutable) |
 | `internal/evidence` | Per-session hash chain; each closed session is anchored in a per-agent chain |

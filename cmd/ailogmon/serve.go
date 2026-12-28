@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+
 	"github.com/AILogMon/ailogmon/internal/receiver"
 )
 
@@ -27,23 +29,45 @@ func serve(args []string) error {
 	grpcAddr := fs.String("grpc", "127.0.0.1:4317", "OTLP/gRPC listen address; empty to disable")
 	keyEnv := fs.String("key-env", "AILOGMON_API_KEY", "environment variable holding the API key that senders must present")
 	idle := fs.Duration("session-idle", 15*time.Minute, "close a session and anchor it in the agent chain after this long without events")
+	var cw cloudWatchFlags
+	cw.register(fs)
 	_ = fs.Parse(args)
 
+	listening := *httpAddr != "" || *grpcAddr != ""
 	key := os.Getenv(*keyEnv)
-	if key == "" {
+	if listening && key == "" {
 		return fmt.Errorf("set %s to the API key senders must present", *keyEnv)
+	}
+	if !listening && cw.logGroup == "" {
+		return fmt.Errorf("nothing to do: no listen address and no -cloudwatch-log-group")
 	}
 	eng, err := ef.build()
 	if err != nil {
 		return err
 	}
 	defer eng.closer.Close()
-	r := &receiver.Receiver{Keys: map[string]string{key: ef.tenant}, Traces: eng.pipeline.Traces}
+	keys := map[string]string{}
+	if key != "" {
+		keys[key] = ef.tenant
+	}
+	r := &receiver.Receiver{Keys: keys, Traces: eng.pipeline.Traces}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	errc := make(chan error, 2)
+	errc := make(chan error, 3)
+	if cw.logGroup != "" {
+		poller, err := cw.poller(ctx, func(rss []*tracepb.ResourceSpans) error { return eng.pipeline.Traces(ef.tenant, rss) })
+		if err != nil {
+			return err
+		}
+		go func() {
+			log.Printf("pulling spans from CloudWatch Logs group %s every %s", cw.logGroup, cw.interval)
+			if err := poller.Run(ctx); err != nil {
+				errc <- err
+			}
+		}()
+	}
 	var hs *http.Server
 	if *httpAddr != "" {
 		hs = &http.Server{Addr: *httpAddr, Handler: r.Handler(), ReadHeaderTimeout: 10 * time.Second}
