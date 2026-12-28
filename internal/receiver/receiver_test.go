@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
@@ -165,5 +166,40 @@ func TestGRPC(t *testing.T) {
 	}
 	if len(s.findings) != 1 || s.findings[0].Rule != "undeclared_tool" {
 		t.Fatalf("findings: %+v", s.findings)
+	}
+}
+
+// Post-merge review of PR 3: a resent batch is not recorded twice, and a
+// late event for an idle-closed session is still checked.
+func TestRetryAndLateEvent(t *testing.T) {
+	st := profile.NewStore()
+	if _, err := st.LoadDir("dev", "../../examples/profiles"); err != nil {
+		t.Fatal(err)
+	}
+	s := &sink{}
+	chain := evidence.NewChain()
+	p := &pipeline.Pipeline{Chain: chain, Detector: detect.New(st), Sink: s}
+	r := &receiver.Receiver{Keys: map[string]string{"k1": "dev"}, Traces: p.Traces}
+	srv := httptest.NewServer(r.Handler())
+	defer srv.Close()
+
+	body, _ := proto.Marshal(&coltracepb.ExportTraceServiceRequest{ResourceSpans: td.Batch(td.ToolSpan(1, "email_send"))})
+	for i := 0; i < 2; i++ {
+		if code := post(t, srv.URL, "k1", "application/x-protobuf", body); code != 200 {
+			t.Fatalf("post %d: %d", i, code)
+		}
+	}
+	if len(s.events) != 1 || len(s.findings) != 1 {
+		t.Fatalf("retry recorded twice: %d events, %d findings", len(s.events), len(s.findings))
+	}
+	if _, err := chain.CloseIdle(0, s.events[0].ReceivedAt.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	late, _ := proto.Marshal(&coltracepb.ExportTraceServiceRequest{ResourceSpans: td.Batch(td.ToolSpan(2, "shell_exec"))})
+	if code := post(t, srv.URL, "k1", "application/x-protobuf", late); code != 200 {
+		t.Fatalf("late event: %d", code)
+	}
+	if len(s.findings) != 2 || s.findings[1].Rule != "undeclared_tool" {
+		t.Fatalf("late event not checked: %+v", s.findings)
 	}
 }

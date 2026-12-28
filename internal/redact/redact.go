@@ -7,7 +7,10 @@
 // capture off when it is not needed.
 package redact
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 type rule struct {
 	re   *regexp.Regexp
@@ -33,4 +36,17 @@ func Text(s string) string {
 		s = r.re.ReplaceAllString(s, r.with)
 	}
 	return s
+}
+
+var email = rules[4].re
+
+// Summary redacts text meant for findings and SIEMs: like Text, but an
+// email address keeps its domain ("[USER]@acme.sg"), because the domain is
+// what an egress decision is about.
+func Summary(s string) string {
+	s = email.ReplaceAllStringFunc(s, func(m string) string {
+		at := strings.LastIndex(m, "@")
+		return "[USER]" + m[at:]
+	})
+	return Text(s)
 }

@@ -4,6 +4,7 @@
 package detect
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -58,7 +59,37 @@ func TestRules(t *testing.T) {
 			e.AuthzDecision = "deny"
 			e.AuthzEffect = "occurred"
 			e.AuthzPolicyID = "p-1"
-		}, []string{"first_seen_tool", "denied_but_occurred"}},
+		}, []string{"denied_but_occurred", "first_seen_tool"}},
+		// Post-merge review of PR 3.
+		{"write to an outside URL is egress", func(e *event.Event) {
+			e.ToolName = "queue_assign"
+			e.ResourceAction = "write"
+			e.ResourceURI = "https://paste.example/new"
+		}, []string{"first_seen_tool", "undeclared_egress"}},
+		{"write to an internal URI is not egress", func(e *event.Event) {
+			e.ToolName = "queue_assign"
+			e.ResourceAction = "write"
+			e.ResourceURI = "db://queue/claims"
+		}, []string{"first_seen_tool"}},
+		{"read marked external is egress", func(e *event.Event) {
+			e.ResourceAction = "read"
+			e.ResourceURI = "https://evil.example/collect?d=1"
+			e.DestRelation = "external"
+		}, []string{"first_seen_tool", "undeclared_egress"}},
+		{"egress bypass from review", func(e *event.Event) {
+			e.ToolName = "email_send"
+			e.ResourceAction = "send"
+			e.ResourceURI = "mailto:thief@evil.com?cc=a@acme.sg"
+		}, []string{"undeclared_tool", "undeclared_egress"}},
+		{"platform identity differs", func(e *event.Event) {
+			e.PlatformAgentID = "arn:aws:bedrock-agentcore:ap-southeast-1:111122223333:runtime/other-agent"
+		}, []string{"agent_identity_mismatch", "first_seen_tool"}},
+		{"undeclared agent, denied but done", func(e *event.Event) {
+			e.AgentID = "rogue"
+			e.AuthzDecision = "deny"
+			e.AuthzEffect = "occurred"
+		}, []string{"denied_but_occurred", "undeclared_agent"}},
+		{"no agent identity", func(e *event.Event) { e.AgentID = "" }, []string{"unidentified_agent"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -134,5 +165,31 @@ func TestGracePeriod(t *testing.T) {
 	e.End = approved.Add(time.Hour)
 	if fs = d.Evaluate(&e); fs[0].Kind != "violation" {
 		t.Fatalf("default deny: want violation, got %+v", fs)
+	}
+}
+
+func TestSummariesKeepOnlyMailDomain(t *testing.T) {
+	d := New(store(t))
+	e := tool("email_send")
+	e.ResourceAction, e.ResourceURI = "send", "mailto:wei.lim@gmail.com"
+	for _, f := range d.Evaluate(&e) {
+		if strings.Contains(f.Summary, "wei.lim") {
+			t.Fatalf("summary leaks the address: %s", f.Summary)
+		}
+		if f.Rule == "undeclared_egress" && !strings.Contains(f.Summary, "[USER]@gmail.com") {
+			t.Fatalf("summary lost the domain: %s", f.Summary)
+		}
+	}
+}
+
+func TestPlatformIDsInProfile(t *testing.T) {
+	st := store(t)
+	d := New(st)
+	e := tool("claims_db_read")
+	e.PlatformAgentID = "arn:runtime/alias"
+	m, _ := st.Lookup(e.TenantID, e.AgentID, e.AgentVersion)
+	m.Profile.Agent.PlatformIDs = []string{"arn:runtime/alias"}
+	if got := rules(d.Evaluate(&e)); len(got) != 1 || got[0] != "first_seen_tool" {
+		t.Fatalf("listed platform identity flagged: %v", got)
 	}
 }

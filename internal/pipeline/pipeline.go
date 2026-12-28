@@ -6,6 +6,8 @@
 package pipeline
 
 import (
+	"errors"
+	"fmt"
 	"time"
 
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
@@ -31,16 +33,23 @@ type Pipeline struct {
 	Now      func() time.Time
 }
 
-// Traces processes one OTLP export request for a tenant.
+// Traces processes one OTLP export request for a tenant. Every event is
+// processed even if one fails, so one bad event cannot hide the rest of its
+// batch. Events already chained (an exporter retry) are skipped without
+// new findings. The error, if any, joins the per-event failures.
 func (p *Pipeline) Traces(tenantID string, rss []*tracepb.ResourceSpans) error {
 	now := time.Now
 	if p.Now != nil {
 		now = p.Now
 	}
+	var errs []error
 	for _, e := range mapping.Spans(tenantID, rss, now()) {
 		// Evidence first: the event is chained before anything reads it.
 		if err := p.Chain.Append(&e); err != nil {
-			return err
+			if !errors.Is(err, evidence.ErrDuplicate) {
+				errs = append(errs, fmt.Errorf("event %s: %w", e.EventID, err))
+			}
+			continue
 		}
 		p.Sink.Event(e)
 		fs := p.Detector.Evaluate(&e)
@@ -51,5 +60,5 @@ func (p *Pipeline) Traces(tenantID string, rss []*tracepb.ResourceSpans) error {
 			p.Sink.Finding(f)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

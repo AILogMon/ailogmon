@@ -85,3 +85,11 @@ func TestArgumentFacts(t *testing.T) {
 		t.Fatalf("args = %v", e.Args)
 	}
 }
+
+func TestPlatformIdentityKept(t *testing.T) {
+	sp := td.ToolSpan(1, "x", td.S("gen_ai.agent.id", "claims-bot"))
+	e := Spans("t1", td.Batch(sp), time.Now())[0]
+	if e.AgentID != "claims-bot" || e.PlatformAgentID == "" || e.PlatformAgentID == e.AgentID {
+		t.Fatalf("agent %q platform %q", e.AgentID, e.PlatformAgentID)
+	}
+}

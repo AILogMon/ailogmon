@@ -6,8 +6,10 @@ package otlpfile
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -149,5 +151,30 @@ func TestAWSCLIOutput(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("spans %d", n)
+	}
+}
+
+// Review of PR 6: a large aws/spans export must go out in bounded batches,
+// not as one request holding every span.
+func TestAWSSpansBatched(t *testing.T) {
+	defer func(n int) { AWSBatch = n }(AWSBatch)
+	AWSBatch = 2
+	var b strings.Builder
+	for i := 0; i < 5; i++ {
+		b.WriteString(awsSpanLine + "\n")
+	}
+	p := filepath.Join(t.TempDir(), "spans.jsonl")
+	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var sizes []int
+	if err := ReadFile(p, func(r *coltracepb.ExportTraceServiceRequest) error {
+		sizes = append(sizes, len(r.ResourceSpans[0].ScopeSpans[0].Spans))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(sizes) != "[2 2 1]" {
+		t.Fatalf("batches %v", sizes)
 	}
 }

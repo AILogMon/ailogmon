@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/AILogMon/ailogmon/internal/connector/cwlogs"
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/receiver"
 )
@@ -61,7 +63,7 @@ func serve(args []string) error {
 		cfg.Certificates = []tls.Certificate{cert}
 		tlsCfg = cfg
 	}
-	if !listening && cw.logGroup == "" {
+	if !listening && len(cw.logGroups) == 0 {
 		return fmt.Errorf("nothing to do: no listen address and no -cloudwatch-log-group")
 	}
 	eng, err := ef.build()
@@ -75,21 +77,28 @@ func serve(args []string) error {
 	}
 	r := &receiver.Receiver{Keys: keys, Traces: eng.pipeline.Traces}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(sigctx)
+	defer cancel()
 
-	errc := make(chan error, 3)
-	if cw.logGroup != "" {
-		poller, err := cw.poller(ctx, func(rss []*tracepb.ResourceSpans) error { return eng.pipeline.Traces(ef.tenant, rss) })
-		if err != nil {
-			return err
-		}
-		go func() {
-			log.Printf("pulling spans from CloudWatch Logs group %s every %s", cw.logGroup, cw.interval)
-			if err := poller.Run(ctx); err != nil {
+	pollers, err := cw.pollers(ctx, func(rss []*tracepb.ResourceSpans) error { return eng.pipeline.Traces(ef.tenant, rss) })
+	if err != nil {
+		return err
+	}
+	errc := make(chan error, 2+len(pollers))
+	// The chain, detector and baseline lock themselves, so pollers and
+	// receivers can feed the pipeline at the same time.
+	var pwg sync.WaitGroup
+	for _, p := range pollers {
+		pwg.Add(1)
+		go func(p *cwlogs.Poller) {
+			defer pwg.Done()
+			log.Printf("pulling spans from CloudWatch Logs group %s (%s) every %s", p.LogGroup, p.Region, cw.interval)
+			if err := p.Run(ctx); err != nil {
 				errc <- err
 			}
-		}()
+		}(p)
 	}
 	var hs *http.Server
 	if *httpAddr != "" {
@@ -127,30 +136,14 @@ func serve(args []string) error {
 	}
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	var runErr error
+loop:
 	for {
 		select {
 		case <-ctx.Done():
-			log.Print("shutting down")
-			if hs != nil {
-				sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				_ = hs.Shutdown(sctx)
-				cancel()
-			}
-			gs.GracefulStop()
-			// Anchor every open session so no evidence is left unanchored.
-			anchors, err := eng.chain.CloseIdle(0, time.Now())
-			for _, a := range anchors {
-				eng.out.Anchor(a)
-			}
-			if eng.baseline != nil {
-				eng.baseline.CloseIdle(0, time.Now())
-			}
-			if serr := eng.saveBaseline(); serr != nil && err == nil {
-				err = serr
-			}
-			return err
-		case err := <-errc:
-			return err
+			break loop
+		case runErr = <-errc:
+			break loop
 		case now := <-tick.C:
 			anchors, err := eng.chain.CloseIdle(*idle, now)
 			if err != nil {
@@ -167,4 +160,31 @@ func serve(args []string) error {
 			}
 		}
 	}
+	if runErr != nil {
+		log.Printf("stopping: %v", runErr)
+	} else {
+		log.Print("shutting down")
+	}
+	cancel()
+	if hs != nil {
+		sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = hs.Shutdown(sctx)
+		scancel()
+	}
+	gs.GracefulStop()
+	// Wait for the CloudWatch pollers to finish their current delivery, so
+	// no event reaches the chain after its sessions are closed below.
+	pwg.Wait()
+	// Anchor every open session so no evidence is left unanchored.
+	anchors, err := eng.chain.CloseIdle(0, time.Now())
+	for _, a := range anchors {
+		eng.out.Anchor(a)
+	}
+	if eng.baseline != nil {
+		eng.baseline.CloseIdle(0, time.Now())
+	}
+	if serr := eng.saveBaseline(); serr != nil && err == nil {
+		err = serr
+	}
+	return errors.Join(runErr, err)
 }

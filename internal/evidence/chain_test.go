@@ -4,6 +4,7 @@
 package evidence
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -76,9 +77,87 @@ func TestSessionAnchorsFormAgentChain(t *testing.T) {
 	if i := VerifyAgent(anchors); i != 0 {
 		t.Fatalf("forged anchor not detected, got %d", i)
 	}
-	late := event.Event{TenantID: "t", AgentID: "a", SessionID: "s1"}
-	if err := c.Append(&late); err == nil {
-		t.Fatal("appending to a closed session should fail")
+}
+
+// Post-merge review of PR 3: a late event continues its closed session in a
+// new segment instead of failing, and the whole session still verifies.
+func TestLateEventReopensSession(t *testing.T) {
+	c := NewChain()
+	now := time.Unix(1_765_000_000, 0)
+	var evs []event.Event
+	var anchors []Anchor
+	add := func(id string) {
+		e := event.Event{TenantID: "t", AgentID: "a", SessionID: "s", EventID: id, ReceivedAt: now}
+		if err := c.Append(&e); err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, e)
+	}
+	add("1")
+	add("2")
+	a, _ := c.CloseSession("t", "a", "s", now)
+	anchors = append(anchors, a)
+	add("3") // late
+	if evs[2].PrevHash != evs[1].Hash {
+		t.Fatal("late event does not continue the chain")
+	}
+	b, _ := c.CloseSession("t", "a", "s", now)
+	anchors = append(anchors, b)
+	if b.Segment != 1 || b.SessionEvents != 1 || b.PrevHash != a.Hash {
+		t.Fatalf("second segment anchor %+v", b)
+	}
+	if err := VerifySession(evs, anchors); err != nil {
+		t.Fatal(err)
+	}
+	if VerifyAgent(anchors) != -1 {
+		t.Fatal("agent chain")
+	}
+	// Dropping the last event of a segment is detected.
+	if err := VerifySession(evs[:2], anchors); err == nil {
+		t.Fatal("truncated session verified")
+	}
+	if err := VerifySession(evs[:1], anchors[:1]); err == nil {
+		t.Fatal("truncated first segment verified")
+	}
+	if err := VerifySession(evs, anchors[:1]); err == nil {
+		t.Fatal("unanchored tail verified")
+	}
+}
+
+func TestDuplicatesAreSkipped(t *testing.T) {
+	c := NewChain()
+	now := time.Unix(1_765_000_000, 0)
+	e := event.Event{TenantID: "t", AgentID: "a", SessionID: "s", EventID: "x", ReceivedAt: now}
+	if err := c.Append(&e); err != nil {
+		t.Fatal(err)
+	}
+	again := event.Event{TenantID: "t", AgentID: "a", SessionID: "s", EventID: "x", ReceivedAt: now}
+	if err := c.Append(&again); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("open session: %v", err)
+	}
+	c.CloseSession("t", "a", "s", now)
+	if err := c.Append(&again); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("closed session: %v", err)
+	}
+	// After the retention period the session is forgotten.
+	c.CloseIdle(time.Hour, now.Add(25*time.Hour))
+	if err := c.Append(&again); err != nil || !cryptosuite.IsZero(again.PrevHash) {
+		t.Fatalf("after retention: %v %s", err, again.PrevHash)
+	}
+}
+
+func TestNoSessionIDUsesTrace(t *testing.T) {
+	c := NewChain()
+	a := event.Event{TenantID: "t", AgentID: "a", TraceID: "t1", EventID: "1"}
+	b := event.Event{TenantID: "t", AgentID: "a", TraceID: "t2", EventID: "2"}
+	c.Append(&a)
+	c.Append(&b)
+	if !cryptosuite.IsZero(b.PrevHash) {
+		t.Fatal("events of different traces share a chain")
+	}
+	got, _ := c.CloseIdle(0, time.Now())
+	if len(got) != 2 {
+		t.Fatalf("anchors %+v", got)
 	}
 }
 

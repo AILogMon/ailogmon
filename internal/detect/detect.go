@@ -15,6 +15,7 @@ import (
 	"github.com/AILogMon/ailogmon/internal/cryptosuite"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/profile"
+	"github.com/AILogMon/ailogmon/internal/redact"
 )
 
 type Severity string
@@ -86,10 +87,11 @@ func New(p *profile.Store) *Detector {
 
 // Evaluate returns the findings for one event.
 func (d *Detector) Evaluate(e *event.Event) []Finding {
-	if e.AgentID == "" {
-		return nil // nothing to compare; the event carries a schema issue
+	var m profile.Match
+	ok := false
+	if e.AgentID != "" {
+		m, ok = d.Profiles.Lookup(e.TenantID, e.AgentID, e.AgentVersion)
 	}
-	m, ok := d.Profiles.Lookup(e.TenantID, e.AgentID, e.AgentVersion)
 	f := func(rule, class string, sev Severity, format string, args ...any) Finding {
 		kind := "violation"
 		switch sev {
@@ -101,7 +103,7 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 		out := Finding{
 			ID: cryptosuite.ID([]byte(e.TenantID + "|" + e.EventID + "|" + rule)), Time: e.End,
 			Rule: rule, Kind: kind, Class: class, Severity: sev,
-			Summary:  fmt.Sprintf(format, args...),
+			Summary:  redact.Summary(fmt.Sprintf(format, args...)),
 			TenantID: e.TenantID, Platform: string(e.Platform),
 			AgentID: e.AgentID, AgentVersion: e.AgentVersion,
 			SessionID: e.SessionID, EventID: e.EventID, EventHash: e.Hash,
@@ -113,17 +115,37 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 		return out
 	}
 
+	var out []Finding
+	acts := e.Operation == event.OpExecuteTool || e.ResourceURI != ""
+	// Checks that need no profile come first, so they also apply to agents
+	// with no profile or no identity at all.
+	if e.AuthzDecision == "deny" && e.AuthzEffect == "occurred" {
+		out = append(out, f("denied_but_occurred", "M4", SevCritical,
+			"action %q was denied by policy %q but still happened", describe(e), e.AuthzPolicyID))
+	}
+	if e.PlatformAgentID != "" && e.AgentID != e.PlatformAgentID && !(ok && contains(m.Profile.Agent.PlatformIDs, e.PlatformAgentID)) {
+		out = append(out, f("agent_identity_mismatch", "M4", SevHigh,
+			"agent declares itself %q but the platform reports %q", e.AgentID, e.PlatformAgentID))
+	}
+	if e.AgentID == "" {
+		// The event carries a schema issue; an action by an unknown agent
+		// is still reported.
+		if acts {
+			out = append(out, f("unidentified_agent", "M4", SevMedium,
+				"action %q by an agent with no identity", describe(e)))
+		}
+		return out
+	}
 	if !ok {
 		// ADR-003: an agent with no profile is "undeclared"; every action
 		// that touches a tool or resource is reported until one is approved.
-		if e.Operation == event.OpExecuteTool || e.ResourceURI != "" {
-			return []Finding{f("undeclared_agent", "M4", SevMedium,
-				"agent %s has no approved profile; action %q is unreviewed", e.AgentID, describe(e))}
+		if acts {
+			out = append(out, f("undeclared_agent", "M4", SevMedium,
+				"agent %s has no approved profile; action %q is unreviewed", e.AgentID, describe(e)))
 		}
-		return nil
+		return out
 	}
 	p := m.Profile
-	var out []Finding
 
 	if e.Operation == event.OpExecuteTool && e.ToolName != "" {
 		if _, declared := p.Tool(e.ToolName); !declared {
@@ -155,20 +177,49 @@ func (d *Detector) Evaluate(e *event.Event) []Finding {
 			"%s of %s data is not allowed by the declared profile", act, e.DataClass))
 	}
 
-	if e.ResourceAction == "send" && e.ResourceURI != "" && !p.AllowsEgress(e.ResourceURI, e.DestRelation) {
+	if leavesNetwork(e) && !p.AllowsEgress(e.ResourceURI, e.DestRelation) {
 		sev := SevHigh
 		if confidentialOrAbove(e.DataClass) {
 			sev = SevCritical
 		}
 		out = append(out, f("undeclared_egress", "M5", sev,
-			"send to %q is outside the declared egress list", e.ResourceURI))
-	}
-
-	if e.AuthzDecision == "deny" && e.AuthzEffect == "occurred" {
-		out = append(out, f("denied_but_occurred", "M4", SevCritical,
-			"action %q was denied by policy %q but still happened", describe(e), e.AuthzPolicyID))
+			"%s to %q is outside the declared egress list", e.ResourceAction, e.ResourceURI))
 	}
 	return out
+}
+
+// networkSchemes are URI schemes that reach outside the agent's own
+// systems. Outbound actions on other URIs (db://, kb://) are internal
+// writes, governed by the data-class rules.
+var networkSchemes = map[string]bool{
+	"http": true, "https": true, "mailto": true, "ftp": true, "ftps": true, "sftp": true,
+	"ws": true, "wss": true, "s3": true, "gs": true, "az": true, "smtp": true, "tel": true, "sms": true,
+}
+
+// leavesNetwork reports whether an event sends data to a network
+// destination: an outbound action (send, write, share, post, upload,
+// publish) on a network URI, or any action the source marked external.
+func leavesNetwork(e *event.Event) bool {
+	if e.ResourceURI == "" {
+		return false
+	}
+	if e.DestRelation == "external" {
+		return true
+	}
+	if !event.IsOutbound(e.ResourceAction) {
+		return false
+	}
+	scheme, _, ok := strings.Cut(e.ResourceURI, ":")
+	return ok && networkSchemes[strings.ToLower(scheme)]
+}
+
+func contains(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
 }
 
 // inGrace reports whether the tenant uses a grace period and the profile

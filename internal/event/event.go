@@ -38,7 +38,11 @@ type Event struct {
 	AgentID      string   `json:"agent_id"`
 	AgentName    string   `json:"agent_name,omitempty"`
 	AgentVersion string   `json:"agent_version,omitempty"`
-	Region       string   `json:"region,omitempty"`
+	// PlatformAgentID is the identity the hosting platform asserts (for
+	// AgentCore, cloud.resource_id), kept apart from the self-declared
+	// gen_ai.agent.id so a mismatch can be flagged.
+	PlatformAgentID string `json:"platform_agent_id,omitempty"`
+	Region          string `json:"region,omitempty"`
 
 	// 5. Delegated principal
 	PrincipalID   string `json:"principal_id,omitempty"`
@@ -101,3 +105,9 @@ const (
 	OpExecuteTool = "execute_tool"
 	OpChat        = "chat"
 )
+
+// outbound actions carry data out of the agent.
+var outbound = map[string]bool{"send": true, "write": true, "share": true, "post": true, "upload": true, "publish": true}
+
+// IsOutbound reports whether an action carries data out of the agent.
+func IsOutbound(action string) bool { return outbound[action] }

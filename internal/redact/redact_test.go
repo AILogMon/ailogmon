@@ -20,3 +20,10 @@ func TestText(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryKeepsDomain(t *testing.T) {
+	got := Summary(`send to "mailto:wei.lim@gmail.com" by S1234567D`)
+	if got != `send to "mailto:[USER]@gmail.com" by [NRIC]` {
+		t.Fatal(got)
+	}
+}

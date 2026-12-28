@@ -44,6 +44,7 @@ import (
 	"github.com/AILogMon/ailogmon/internal/detect"
 	"github.com/AILogMon/ailogmon/internal/event"
 	"github.com/AILogMon/ailogmon/internal/profile"
+	"github.com/AILogMon/ailogmon/internal/redact"
 )
 
 // Defaults for the cold start.
@@ -165,14 +166,11 @@ func features(e *event.Event, prevTool string) [][2]string {
 	return out
 }
 
-// outbound actions carry data out of the agent.
-var outbound = map[string]bool{"send": true, "write": true, "share": true, "post": true, "upload": true, "publish": true}
-
 // destination normalizes the target of an outbound action: scheme, host
 // and up to two path segments for URLs (so a new channel or bucket counts,
 // a new message ID does not), or the address domain for mailto.
 func destination(e *event.Event) string {
-	if !outbound[e.ResourceAction] || e.ResourceURI == "" {
+	if !event.IsOutbound(e.ResourceAction) || e.ResourceURI == "" {
 		return ""
 	}
 	u, err := url.Parse(e.ResourceURI)
@@ -413,7 +411,7 @@ func severity(e *event.Event, kind string) detect.Severity {
 		return detect.SevHigh
 	case destructive[e.ResourceAction] && kind != KindTransition:
 		return detect.SevHigh
-	case kind != KindTransition && e.DataClass == "confidential" && outbound[e.ResourceAction]:
+	case kind != KindTransition && e.DataClass == "confidential" && event.IsOutbound(e.ResourceAction):
 		// confidential data going somewhere, or going there in a new way
 		return detect.SevHigh
 	}
@@ -427,7 +425,7 @@ func finding(e *event.Event, rule string, sev detect.Severity, cls, format strin
 	}
 	return detect.Finding{
 		ID: cryptosuite.ID([]byte(e.TenantID + "|" + e.EventID + "|" + rule)), Time: e.End, Rule: rule, Kind: kind, Class: cls, Severity: sev,
-		Summary:  fmt.Sprintf(format, args...),
+		Summary:  redact.Summary(fmt.Sprintf(format, args...)),
 		TenantID: e.TenantID, Platform: string(e.Platform), AgentID: e.AgentID, AgentVersion: e.AgentVersion,
 		SessionID: e.SessionID, EventID: e.EventID, EventHash: e.Hash,
 	}
